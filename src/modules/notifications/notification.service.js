@@ -472,12 +472,14 @@ async function notifyAdminOrderPlaced(order, buyerName) {
   });
 }
 
-async function notifyAdminPaymentReceived(order, amount) {
+async function notifyAdminPaymentReceived(order, amount, { recordedBy } = {}) {
   return notifyAdmins({
     type: "admin_payment_received",
     title: "✅ Payment received",
     accent: "green",
-    message: `A payment came in for order ${order.order_number}.`,
+    message: recordedBy
+      ? `${recordedBy} recorded a payment for order ${order.order_number}.`
+      : `A payment came in for order ${order.order_number}.`,
     highlight: { label: "Amount", value: `₦${Number(amount).toLocaleString()}` },
     ctaLabel: "View order",
     ctaUrl: `${APP_URL}/orders/${order.id}`,

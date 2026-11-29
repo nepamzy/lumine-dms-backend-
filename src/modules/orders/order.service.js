@@ -1,7 +1,7 @@
 const db = require("../../config/db");
 const ApiError = require("../../utils/ApiError");
 const { reserveStockFEFO } = require("../products/product.service");
-const { notify, notifyOrderCreated, notifyDistributorAssigned, notifyOutForDelivery, notifyPaymentSuccess, notifyAdminOrderPlaced, notifyOrderCancelled, notifyOrderEdited, notifyShortfallRecorded } = require("../notifications/notification.service");
+const { notify, notifyOrderCreated, notifyDistributorAssigned, notifyOutForDelivery, notifyPaymentSuccess, notifyAdminOrderPlaced, notifyAdminPaymentReceived, notifyOrderCancelled, notifyOrderEdited, notifyShortfallRecorded } = require("../notifications/notification.service");
 
 function generateOrderNumber() {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -1058,6 +1058,9 @@ async function logPayment(orderId, amount, actingUser, note, { percentOfTotal } 
     await markPaidInFull(orderId);
   }
   notifyPaymentSuccess(updatedOrder, updatedOrder.customer_id).catch(() => {});
+  // Same heads-up the Paystack path gives every admin, so a manually
+  // recorded payment never goes unannounced.
+  notifyAdminPaymentReceived(updatedOrder, resolvedAmount, { recordedBy: actingUser.full_name || "An admin" }).catch(() => {});
   return updatedOrder;
 }
 
