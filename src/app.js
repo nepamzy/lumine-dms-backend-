@@ -28,7 +28,17 @@ app.use(helmet());
 // plus localhost:5173 (the frontend's Vite dev server) so local dev testing
 // works against this same backend/database without needing to flip CORS
 // back and forth.
-const allowedOrigins = [process.env.CLIENT_URL || "http://localhost:3000", "http://localhost:5173"];
+// Also accepts the www / non-www twin of CLIENT_URL, so the site works
+// whichever address someone types.
+const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
+const allowedOrigins = ["http://localhost:5173", clientUrl];
+try {
+  const u = new URL(clientUrl);
+  const twin = u.hostname.startsWith("www.") ? u.hostname.slice(4) : `www.${u.hostname}`;
+  if (u.hostname !== "localhost") allowedOrigins.push(`${u.protocol}//${twin}${u.port ? `:${u.port}` : ""}`);
+} catch {
+  // CLIENT_URL isn't a valid URL — fall back to the plain value only.
+}
 app.use(
   cors({
     origin: (origin, callback) => {
@@ -53,9 +63,14 @@ app.use(express.json());
 app.use(cookieParser());
 
 // Basic rate limiting on auth routes to slow down credential-stuffing attempts
+// /refresh, /me and /logout run on every page load for a signed-in user, so
+// counting them made a shared connection (an office, a mobile carrier)
+// hit the cap and get "Too many attempts" with a correct password. Only
+// the credential-guessing endpoints count.
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: 60,
+  skip: (req) => req.path === "/refresh" || req.path === "/logout" || req.path.startsWith("/me"),
   message: { success: false, message: "Too many attempts. Try again later." },
 });
 

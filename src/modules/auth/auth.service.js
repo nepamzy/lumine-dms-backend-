@@ -63,7 +63,16 @@ function sanitizeUser(user) {
   return user;
 }
 
+// Temporary "upgrade" mode: while the platform's data is being moved to its
+// new home, only admin accounts may sign in and nobody can register — so
+// nobody ends up with a duplicate account in the not-yet-restored system.
+// Turn it off by removing the ADMIN_ONLY_MODE env var.
+const ADMIN_ONLY_MODE = process.env.ADMIN_ONLY_MODE === "true";
+const UPGRADE_MESSAGE =
+  "Lumine is being upgraded and will be back very soon. Your account and orders are safe — please try again shortly.";
+
 async function register({ fullName, email, phone, password, role, state, latitude, longitude, localGovernment, extra = {}, registeredByDistributorId } = {}) {
+  if (ADMIN_ONLY_MODE) throw new ApiError(503, UPGRADE_MESSAGE);
   if (!["customer", "distributor"].includes(role)) {
     // Admins are created directly in the database / by another admin, never via public signup
     throw new ApiError(400, "Invalid role for self-registration");
@@ -245,6 +254,12 @@ async function login({ email, password }) {
     [email]
   );
   const user = result.rows[0];
+
+  // In upgrade mode anyone who isn't an admin gets the friendly notice
+  // instead of a misleading "incorrect password".
+  if (ADMIN_ONLY_MODE && (!user || user.role !== "admin")) {
+    throw new ApiError(503, UPGRADE_MESSAGE);
+  }
 
   if (!user) {
     throw new ApiError(401, "Incorrect email/phone or password");
