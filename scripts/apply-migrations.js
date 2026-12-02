@@ -33,6 +33,12 @@ const PENDING_MIGRATIONS = [
 ];
 
 async function main() {
+  // Vercel build step: schema is managed directly (see the Supabase setup),
+  // never auto-migrated from a build.
+  if (process.env.VERCEL) {
+    console.log("[migrate] running on Vercel — skipping pending-migration check.");
+    return;
+  }
   if (!process.env.DATABASE_URL) {
     console.log("[migrate] DATABASE_URL not set — skipping pending-migration check.");
     return;

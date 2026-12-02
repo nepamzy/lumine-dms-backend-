@@ -11,6 +11,7 @@ on:
   schedule:
     - cron: "0 0 * * *"   # daily batch — 00:00 UTC (1am Nigeria)
     - cron: "5 0 1 * *"   # monthly sweep — 00:05 UTC on the 1st
+    # payment reconcile (hourly, "17 * * * *") is added at cutover to the new host — see README
   workflow_dispatch:
     inputs:
       job:
@@ -20,9 +21,11 @@ on:
         options:
           - daily-batch
           - monthly-sweep
+          - payment-reconcile
 
 env:
-  BASE_URL: https://lumine-dms-backend.onrender.com
+  # Set the repo variable API_BASE_URL to move these jobs to a different host.
+  BASE_URL: ${{ vars.API_BASE_URL || 'https://lumine-dms-backend.onrender.com' }}
 
 jobs:
   daily-batch:
@@ -59,4 +62,22 @@ jobs:
           curl --fail-with-body --show-error --silent \
             --retry 5 --retry-delay 30 --retry-connrefused --max-time 120 \
             -X POST "$BASE_URL/api/orders/run-monthly-sweep" \
+            -H "X-Cron-Secret: $CRON_SECRET"
+
+  payment-reconcile:
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'payment-reconcile' || false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Re-check pending payments with Paystack
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "::error::Repository secret CRON_SECRET is not set (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          curl --fail-with-body --show-error --silent \
+            --retry 5 --retry-delay 30 --retry-connrefused --max-time 120 \
+            -X POST "$BASE_URL/api/payments/reconcile" \
             -H "X-Cron-Secret: $CRON_SECRET"
