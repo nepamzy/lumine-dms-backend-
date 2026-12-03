@@ -154,7 +154,7 @@ async function buildOrderItemRows(client, buyer, items) {
     }
 
     const variantResult = await client.query(
-      `SELECT v.id AS variant_id, v.product_id, v.size, v.pack_price, p.is_active
+      `SELECT v.id AS variant_id, v.product_id, v.size, v.pack_price, p.is_active, p.name AS product_name
        FROM product_variants v
        JOIN products p ON p.id = v.product_id
        WHERE v.id = $1`,
@@ -204,6 +204,20 @@ async function buildOrderItemRows(client, buyer, items) {
     // themselves gets the bulk tier discount, and that tier is chosen
     // using the combined pack count of the WHOLE order, not this item alone.
     let pricePerPack = Number(variant.pack_price);
+
+    // Owner's live-payment test account: when TEST_PRICE_USER_ID is set, that
+    // ONE user can buy exactly a half pack (12 bottles) of Full Cream 35cl for
+    // N300 total, so a real Paystack payment can be tried cheaply. Everyone
+    // else is untouched. Remove the env var to switch it off.
+    if (
+      process.env.TEST_PRICE_USER_ID &&
+      buyer.id === process.env.TEST_PRICE_USER_ID &&
+      variant.size === "35cl" &&
+      String(variant.product_name).toUpperCase() === "FULL CREAM" &&
+      item.quantity === 12
+    ) {
+      pricePerPack = 600; // 24 bottles/pack -> N25 a bottle -> N300 for 12
+    }
 
     if (buyer.kind === "distributor") {
       const tierResult = await client.query(
