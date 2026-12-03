@@ -74,7 +74,7 @@ async function findDistributorForState(client, state) {
 // themselves, or (new) a sales rep buying for THEIR OWN personal order —
 // distinct from a sales rep placing an order on a customer's behalf.
 // Returns { id, state, kind: 'customer'|'distributor'|'salesRepSelf' }.
-async function resolveBuyer(client, buyerId) {
+async function resolveBuyer(client, buyerId, { allowRegisteredCustomer = false } = {}) {
   const result = await client.query(
     `SELECT u.id, u.state, u.role, d.id AS distributor_row_id, d.distributor_type, cp.registered_by_distributor_id
      FROM users u
@@ -89,7 +89,11 @@ async function resolveBuyer(client, buyerId) {
   // Customers a sales rep registered directly (no-Android-phone provision)
   // are contact records only — orders for them are always the sales rep's
   // OWN order (self-order), never placed "on behalf of" this record.
-  if (row.role === "customer" && row.registered_by_distributor_id) {
+  // Updated: the rep/distributor who registered them (or admin) CAN now book
+  // orders for them — createOrder passes allowRegisteredCustomer only when
+  // someone else is placing the order, and its assignment check then makes
+  // sure that someone is the customer's own rep (or admin).
+  if (row.role === "customer" && row.registered_by_distributor_id && !allowRegisteredCustomer) {
     throw new ApiError(
       400,
       "This customer was registered by a sales rep and can't receive orders directly — place this as your own order instead."
@@ -297,7 +301,9 @@ async function createOrder(buyerId, items, { placedByUserId } = {}) {
   try {
     await client.query("BEGIN");
 
-    const buyer = await resolveBuyer(client, buyerId);
+    const buyer = await resolveBuyer(client, buyerId, {
+      allowRegisteredCustomer: !!(placedByUserId && placedByUserId !== buyerId),
+    });
 
     // If a sales rep OR a true distributor is placing this order on the
     // customer's behalf, confirm the customer is actually assigned to them

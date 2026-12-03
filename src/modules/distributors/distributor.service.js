@@ -595,8 +595,9 @@ async function getDistributorHistory(distributorId) {
   };
 }
 
-// The caller's own book of customers with a real account — used to pick
-// who they're placing an order on behalf of. Both a sales rep and a true
+// The caller's own book of customers — both those who signed up themselves
+// and those the caller registered directly — used to pick who they're
+// placing an order on behalf of. Both a sales rep and a true
 // distributor can have one now (a distributor's own customer book, per
 // their direct registration power).
 async function listMyCustomers(userId) {
@@ -611,7 +612,7 @@ async function listMyCustomers(userId) {
     `SELECT u.id, u.full_name, u.email, u.phone, cp.business_name
      FROM customer_profiles cp
      JOIN users u ON u.id = cp.user_id
-     WHERE cp.assigned_distributor_id = $1 AND cp.registered_by_distributor_id IS NULL
+     WHERE cp.assigned_distributor_id = $1
        AND u.deleted_at IS NULL
      ORDER BY u.full_name ASC`,
     [dist.id]

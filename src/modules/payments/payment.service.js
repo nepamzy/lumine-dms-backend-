@@ -67,7 +67,17 @@ async function initializePaystackPayment(orderId, amount, buyer) {
 
   const order = await getOrderById(orderId);
   if (order.customer_id !== buyer.id) {
-    throw new ApiError(403, "This isn't your order");
+    // A customer the rep registered has no login of their own, so the rep
+    // who registered them (and placed the order) pays on their behalf.
+    const proxyResult = await db.query(
+      `SELECT 1 FROM customer_profiles cp
+       JOIN distributors d ON d.id = cp.registered_by_distributor_id
+       WHERE cp.user_id = $1 AND d.user_id = $2`,
+      [order.customer_id, buyer.id]
+    );
+    if (proxyResult.rows.length === 0) {
+      throw new ApiError(403, "This isn't your order");
+    }
   }
   await validatePaymentAmount(order, amount);
 
