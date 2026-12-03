@@ -11,7 +11,7 @@ on:
   schedule:
     - cron: "0 0 * * *"   # daily batch — 00:00 UTC (1am Nigeria)
     - cron: "5 0 1 * *"   # monthly sweep — 00:05 UTC on the 1st
-    # payment reconcile (hourly, "17 * * * *") is added at cutover to the new host — see README
+    - cron: "17 * * * *"  # payment reconcile — hourly (catches buyers who closed the tab / missed webhooks)
   workflow_dispatch:
     inputs:
       job:
@@ -65,7 +65,7 @@ jobs:
             -H "X-Cron-Secret: $CRON_SECRET"
 
   payment-reconcile:
-    if: github.event_name == 'workflow_dispatch' && inputs.job == 'payment-reconcile' || false
+    if: github.event_name == 'workflow_dispatch' && inputs.job == 'payment-reconcile' || github.event.schedule == '17 * * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
