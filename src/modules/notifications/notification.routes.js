@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
-const { authenticate, authorize } = require("../../middleware/auth.middleware");
+const { authenticate, authorize, authenticateAdminOrCron } = require("../../middleware/auth.middleware");
+const { runWelcomeBroadcast } = require("./broadcast");
 const asyncHandler = require("../../utils/asyncHandler");
 const notificationService = require("./notification.service");
 
@@ -76,6 +77,18 @@ router.get(
   asyncHandler(async (req, res) => {
     const subscribed = await notificationService.isPushSubscribed(req.user.id, req.query.endpoint);
     res.json({ success: true, data: { subscribed } });
+  })
+);
+
+// One-off personalised "sorry for the break, welcome to Lumine 2.0" email.
+// Admin session or the scheduler's X-Cron-Secret. Preview/test/send modes —
+// see broadcast.js. Nothing is sent unless mode is test or send.
+router.post(
+  "/broadcast/welcome-v2",
+  authenticateAdminOrCron,
+  asyncHandler(async (req, res) => {
+    const result = await runWelcomeBroadcast(req.body || {});
+    res.json({ success: true, data: result });
   })
 );
 

@@ -1,0 +1,51 @@
+# One-off: personalised "sorry for the break, welcome to the new Lumine" email.
+# Run manually (Actions -> Welcome broadcast -> Run workflow).
+#   mode=preview : lists who would get it, sends nothing
+#   mode=test    : sends ONE email to test_email
+#   mode=send    : sends to everyone not yet emailed (needs confirm=SEND_TO_EVERYONE)
+name: Welcome broadcast
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "preview | test | send"
+        required: true
+        default: preview
+        type: choice
+        options: [preview, test, send]
+      test_email:
+        description: "Only for mode=test"
+        required: false
+        type: string
+      test_name:
+        description: "Only for mode=test (name shown in the greeting)"
+        required: false
+        type: string
+      confirm:
+        description: "Only for mode=send: type SEND_TO_EVERYONE"
+        required: false
+        type: string
+
+env:
+  BASE_URL: ${{ vars.API_BASE_URL || 'https://api.lummine.site' }}
+
+jobs:
+  broadcast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call the broadcast endpoint
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          MODE: ${{ inputs.mode }}
+          TEST_EMAIL: ${{ inputs.test_email }}
+          TEST_NAME: ${{ inputs.test_name }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          body=$(jq -n --arg mode "$MODE" --arg testEmail "$TEST_EMAIL" --arg testName "$TEST_NAME" --arg confirm "$CONFIRM" \
+            '{mode:$mode, testEmail:$testEmail, testName:$testName, confirm:$confirm}')
+          curl --fail-with-body --show-error --silent --max-time 120 \
+            -X POST "$BASE_URL/api/notifications/broadcast/welcome-v2" \
+            -H "X-Cron-Secret: $CRON_SECRET" -H "Content-Type: application/json" \
+            -d "$body" | jq .
