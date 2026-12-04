@@ -461,6 +461,13 @@ async function getDistributorFirstPaymentMinPercent(order) {
     : NEW_DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT;
 }
 
+// Per-account exceptions to the "sales reps pay their own order 100% upfront"
+// rule: user id -> minimum first-payment percent. Christiana (Okoli
+// Christiana Uzoamaka) may pay in two parts, first payment at least 80%.
+const SALES_REP_INSTALLMENT_EXCEPTIONS = {
+  "fdd72fc6-5185-44ae-a945-9c5087ad7fca": 80,
+};
+
 async function validatePaymentAmount(order, amount) {
   if (!(amount > 0)) throw new ApiError(400, "Payment amount must be greater than zero");
   if (order.payment.totalPaid >= Number(order.total_amount)) {
@@ -478,7 +485,16 @@ async function validatePaymentAmount(order, amount) {
   // A sales rep's own personal order must be paid 100% upfront — no
   // partial/installment payments at all, ever. Any amount that wouldn't
   // fully settle the order is rejected outright.
-  if (order.buyerKind === "salesRepSelf" && !wouldCompleteOrder) {
+  const repException = order.buyerKind === "salesRepSelf" ? SALES_REP_INSTALLMENT_EXCEPTIONS[order.customer_id] : null;
+  if (repException && !wouldCompleteOrder && order.payment.totalPaid === 0) {
+    const minPayment = (repException / 100) * Number(order.total_amount);
+    if (Number(amount) < minPayment) {
+      throw new ApiError(
+        400,
+        `Your first payment on this order must be at least ${repException}% of the total (₦${minPayment.toLocaleString()}) unless it completes the order.`
+      );
+    }
+  } else if (order.buyerKind === "salesRepSelf" && !wouldCompleteOrder && !repException) {
     throw new ApiError(
       400,
       "Sales rep orders must be paid in full upfront — partial payments aren't allowed on this order type."
@@ -581,6 +597,8 @@ async function getOrderById(id, { includeDeleted = false } = {}) {
       firstPaymentMinPercent = await getDistributorFirstPaymentMinPercent(order);
     } else if (buyerKind === "customer") {
       firstPaymentMinPercent = CUSTOMER_FIRST_PAYMENT_MIN_PERCENT;
+    } else if (buyerKind === "salesRepSelf" && SALES_REP_INSTALLMENT_EXCEPTIONS[order.customer_id]) {
+      firstPaymentMinPercent = SALES_REP_INSTALLMENT_EXCEPTIONS[order.customer_id];
     }
   }
 
