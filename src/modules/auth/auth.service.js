@@ -156,7 +156,8 @@ async function register({ fullName, email, phone, password, role, state, latitud
         [user.id, extra.territoryId || null, extra.businessName || null, approvalStatus, referralCode, distributorType, registeredByDistributorId || null, approvedAt]
       );
     } else if (role === "customer") {
-      // Referral link (?ref=CODE) takes priority. If the customer didn't come
+      // Referral link (?ref=CODE) — from a sales rep OR a true distributor —
+      // takes priority. If the customer didn't come
       // through one, try to auto-assign the closest distributor by LGA/state.
       // A sales rep registering the customer directly (no-phone provision)
       // always wins over both — they're assigned straight to that rep.
@@ -170,7 +171,7 @@ async function register({ fullName, email, phone, password, role, state, latitud
           `SELECT d.id
            FROM distributors d
            JOIN users u ON u.id = d.user_id
-           WHERE d.referral_code = $1 AND d.approval_status = 'approved' AND u.status = 'active' AND d.distributor_type = 'sales_rep'`,
+           WHERE d.referral_code = $1 AND d.approval_status = 'approved' AND u.status = 'active' AND d.distributor_type IN ('sales_rep', 'distributor')`,
           [extra.referralCode]
         );
         if (referrer.rows.length > 0) {
