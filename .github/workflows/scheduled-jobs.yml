@@ -25,7 +25,7 @@ on:
 
 env:
   # Set the repo variable API_BASE_URL to move these jobs to a different host.
-  BASE_URL: ${{ vars.API_BASE_URL || 'https://lumine-dms-backend.onrender.com' }}
+  BASE_URL: https://lumine-dms-backend.onrender.com
 
 jobs:
   daily-batch:

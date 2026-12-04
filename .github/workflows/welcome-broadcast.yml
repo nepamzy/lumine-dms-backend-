@@ -28,7 +28,7 @@ on:
         type: string
 
 env:
-  BASE_URL: ${{ vars.API_BASE_URL || 'https://api.lummine.site' }}
+  BASE_URL: https://lumine-dms-backend.onrender.com
 
 jobs:
   broadcast:
