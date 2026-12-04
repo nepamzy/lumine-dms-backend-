@@ -267,6 +267,14 @@ router.get(
 );
 
 router.get(
+  "/:id/orders-by-month",
+  asyncHandler(async (req, res) => {
+    const data = await service.getRepOrdersByMonth(req.params.id);
+    res.json({ success: true, data });
+  })
+);
+
+router.get(
   "/:id/history",
   asyncHandler(async (req, res) => {
     const history = await service.getDistributorHistory(req.params.id);

@@ -936,6 +936,61 @@ async function getTargetOverviewForRep(distributorId, cycleIndex) {
   };
 }
 
+// Admin-only. Every order linked to one rep (customers' orders AND the rep's
+// own purchases, both carry orders.distributor_id = rep), grouped by month.
+// An order sits in the month it was paid in full; if it isn't paid yet it
+// sits in the month it was placed and is flagged unpaid.
+async function getRepOrdersByMonth(distributorId) {
+  const profile = await db.query(
+    `SELECT d.id, d.user_id, u.full_name, d.business_name
+     FROM distributors d JOIN users u ON u.id = d.user_id WHERE d.id = $1`,
+    [distributorId]
+  );
+  if (profile.rows.length === 0) throw new ApiError(404, "Sales rep not found");
+  const rep = profile.rows[0];
+
+  const result = await db.query(
+    `SELECT o.id, o.order_number, o.status, o.total_amount, o.created_at, o.paid_in_full_at,
+            to_char(COALESCE(o.paid_in_full_at, o.created_at) AT TIME ZONE 'Africa/Lagos', 'YYYY-MM') AS month,
+            u.full_name AS customer_name, cp.business_name AS customer_business_name,
+            (o.customer_id = $2) AS is_own_order,
+            COALESCE((SELECT SUM(amount) FROM order_payments WHERE order_id = o.id AND status = 'successful'), 0) AS paid_amount,
+            COALESCE((
+              SELECT SUM(oi.quantity / ${PACK_SIZE_SQL_CASE})
+              FROM order_items oi JOIN product_variants pv ON pv.id = oi.variant_id
+              WHERE oi.order_id = o.id
+            ), 0) AS packs
+     FROM orders o
+     JOIN users u ON u.id = o.customer_id
+     LEFT JOIN customer_profiles cp ON cp.user_id = o.customer_id
+     WHERE o.distributor_id = $1 AND o.deleted_at IS NULL AND o.status <> 'cancelled'
+     ORDER BY COALESCE(o.paid_in_full_at, o.created_at) DESC`,
+    [distributorId, rep.user_id]
+  );
+
+  const months = new Map();
+  for (const r of result.rows) {
+    const order = {
+      ...r,
+      packs: Number(r.packs),
+      paid_in_full: !!r.paid_in_full_at,
+      payment_percent: Number(r.total_amount) > 0 ? (Number(r.paid_amount) / Number(r.total_amount)) * 100 : 0,
+    };
+    if (!months.has(r.month)) {
+      months.set(r.month, { month: r.month, orders: [], totalOrders: 0, paidInFullOrders: 0, ownOrders: 0, packs: 0, orderedValue: 0, paidValue: 0 });
+    }
+    const m = months.get(r.month);
+    m.orders.push(order);
+    m.totalOrders += 1;
+    if (order.paid_in_full) m.paidInFullOrders += 1;
+    if (order.is_own_order) m.ownOrders += 1;
+    m.packs += order.packs;
+    m.orderedValue += Number(order.total_amount);
+    m.paidValue += Number(order.paid_amount);
+  }
+  return { rep, months: [...months.values()] };
+}
+
 // Nudges a customer to complete payment on an order — the sales rep's
 // "Ping" action in Track Record. Reuses the existing generic notify();
 // channel "email" falls back to SMS automatically for a phone-only
@@ -1022,6 +1077,7 @@ module.exports = {
   listTrackRecordCustomers,
   getCustomerHistoryForRep,
   getTargetOverviewForRep,
+  getRepOrdersByMonth,
   listRepCycles,
   pingCustomer,
   removeDistributor,

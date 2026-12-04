@@ -372,7 +372,10 @@ async function createOrder(buyerId, items, { placedByUserId } = {}) {
       if (!distributorId) {
         distributorId = await findDistributorForState(client, customer.state);
       }
-    } else if (customer.kind === "distributor") {
+    } else if (customer.kind === "distributor" || customer.kind === "salesRepSelf") {
+      // A sales rep's own purchase is linked to their own row too, so it
+      // shows under them in Sales Monitor and counts toward their Target
+      // Overview (the owner asked for own orders to count).
       distributorId = customer.distributorRowId || null;
     }
 
