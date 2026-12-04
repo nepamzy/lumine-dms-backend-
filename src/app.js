@@ -39,6 +39,12 @@ try {
 } catch {
   // CLIENT_URL isn't a valid URL — fall back to the plain value only.
 }
+// Extra comma-separated origins (e.g. a temporary hosting address) via EXTRA_ORIGINS.
+(process.env.EXTRA_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean)
+  .forEach((o) => allowedOrigins.push(o));
 app.use(
   cors({
     origin: (origin, callback) => {
