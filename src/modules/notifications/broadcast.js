@@ -7,9 +7,10 @@ const { sendEmail } = require("./providers/email.provider");
 // (BREVO_SENDER_EMAIL / BREVO_SENDER_NAME). Idempotent: every successful send
 // is logged as a notifications row of type CAMPAIGN, and anyone who already
 // has one is skipped, so a re-run or retry never double-sends.
-const CAMPAIGN = "broadcast_welcome_v2";
-const SUBJECT = "We're sorry for the break — welcome to the new Lumine";
-const LOGIN_URL = `${process.env.CLIENT_URL || "https://lummine.site"}/login`;
+const CAMPAIGN = "broadcast_welcome_v3";
+const SUBJECT = "Lumine has a new link — please use it (and we're sorry for the break)";
+const APP_URL = process.env.CLIENT_URL || "https://lummine.site";
+const LOGIN_URL = `${APP_URL}/login`;
 
 function cleanName(name) {
   return String(name || "").replace(/\s+/g, " ").trim();
@@ -30,10 +31,16 @@ function buildMessage(name, kind) {
     `Dear ${name},\n\n` +
     `First, our sincere apology. Lumine was unavailable for a few days recently, and we know that disrupted your orders, payments and deliveries. ` +
     `We're truly sorry for the inconvenience, and thank you for your patience and your loyalty to Bonchris Industry Nig. Ltd.\n\n` +
-    `The good news: we're back, and Lumine now runs on a stronger platform built for reliability. Everything you had is exactly where you left it — your account, orders, payment history and receipts.\n\n` +
+    `We're back, and Lumine now runs on a stronger platform. Everything you had is exactly where you left it — your account, orders, payment history and receipts.\n\n` +
+    `IMPORTANT — please use our new link from now on:\n${APP_URL}\n\n` +
+    `Please also install the new Lumine app on your phone so it is always one tap away, and to get all the latest features:\n` +
+    `• Android (Chrome): open the link, tap the ⋮ menu, then "Install app" or "Add to Home screen".\n` +
+    `• iPhone (Safari): open the link, tap the Share button, then "Add to Home Screen".\n` +
+    `If you installed the old Lumine app before, please delete it and install the new one. ` +
+    `Also save the link somewhere safe (bookmark it, or send it to yourself on WhatsApp) so you can always find it.\n\n` +
     `${roleLine(kind)}\n\n` +
-    `Just sign in with the same email and password as before. If you can't remember your password, tap "Forgot password" on the login page and we'll send you a reset code.\n\n` +
-    `Welcome to the new Lumine — we're glad to have you with us.\n\n` +
+    `Sign in with the same email and password as before. If you can't remember your password, tap "Forgot password" on the login page and we'll send you a reset code.\n\n` +
+    `Thank you for staying with us — welcome to the new Lumine.\n\n` +
     `With appreciation,\nThe Bonchris Team`
   );
 }
@@ -42,10 +49,10 @@ async function sendOne({ to, name, kind }) {
   await sendEmail({
     to,
     subject: SUBJECT,
-    title: "Welcome to the new Lumine 🎉",
+    title: "Lumine has a new link 🎉",
     accent: "green",
     message: buildMessage(name, kind),
-    ctaLabel: "Log in to Lumine",
+    ctaLabel: "Open the new Lumine",
     ctaUrl: LOGIN_URL,
   });
 }
