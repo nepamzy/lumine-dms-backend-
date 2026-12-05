@@ -30,6 +30,7 @@ const PENDING_MIGRATIONS = [
     checkQuery: "SELECT 1 FROM price_tiers WHERE min_qty = 76 LIMIT 1",
   },
   { file: "031_sales_rep_approval_cycles.sql", table: "distributors", column: "approved_at" },
+  { file: "032_owner_revenue_share.sql", table: "owner_revenue_share", column: "subaccount_code" },
 ];
 
 async function main() {

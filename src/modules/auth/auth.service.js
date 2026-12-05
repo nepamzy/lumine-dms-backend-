@@ -334,7 +334,7 @@ async function logout(refreshToken) {
 async function getCurrentUser(userId) {
   const result = await db.query(
     `SELECT u.id, u.full_name, u.email, u.phone, u.role, u.state, u.local_government, u.status, u.created_at,
-            u.location_captured_at, u.address,
+            u.location_captured_at, u.address, u.is_owner,
             d.id AS distributor_id, d.referral_code, d.business_name AS distributor_business_name,
             d.distributor_type,
             d.approval_status,

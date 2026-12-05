@@ -4,6 +4,7 @@ const ApiError = require("../../utils/ApiError");
 const { getOrderById, validatePaymentAmount, markPaidInFull } = require("../orders/order.service");
 const { notifyPaymentSuccess, notifyAdminPaymentReceived } = require("../notifications/notification.service");
 const { paystackClient } = require("../../config/paystack");
+const ownerShare = require("../owner/owner.service");
 
 // Paystack Nigeria's standard fee schedule (local cards/bank transfer):
 // 1.5% + N100, the N100 flat portion waived under N2,500, whole fee capped
@@ -109,6 +110,19 @@ async function initializePaystackPayment(orderId, amount, buyer) {
     chargeAmount = grossUpForPaystackFee(Number(amount));
   }
 
+  // Owner revenue share: only for payments NOT already routed to a
+  // distributor subaccount (Paystack allows one subaccount-or-split per
+  // transaction). Never blocks a payment — on any error the payment simply
+  // proceeds unsplit.
+  let ownerSplit = null;
+  if (!subaccountCode) {
+    try {
+      ownerSplit = await ownerShare.buildSplitForCharge(chargeAmount);
+    } catch (err) {
+      console.error("Owner revenue share split skipped:", err.message);
+    }
+  }
+
   const reference = generateReference();
   const amountInKobo = Math.round(chargeAmount * 100);
 
@@ -136,6 +150,9 @@ async function initializePaystackPayment(orderId, amount, buyer) {
     // of this transaction per its percentage_charge) — grossed up above so
     // that cost still lands on the buyer, not the distributor.
     initPayload.bearer = "subaccount";
+  }
+  if (ownerSplit) {
+    initPayload.split = ownerSplit.split;
   }
 
   let response;
@@ -165,9 +182,9 @@ async function initializePaystackPayment(orderId, amount, buyer) {
   // Paystack charge being larger, exactly as it does for the bank-transfer
   // auto-surcharge case.
   await db.query(
-    `INSERT INTO order_payments (order_id, amount, recorded_by, status, paystack_reference)
-     VALUES ($1, $2, $3, 'pending', $4)`,
-    [orderId, amount, buyer.id, reference]
+    `INSERT INTO order_payments (order_id, amount, recorded_by, status, paystack_reference, owner_share)
+     VALUES ($1, $2, $3, 'pending', $4, $5)`,
+    [orderId, amount, buyer.id, reference, ownerSplit ? ownerSplit.ownerShare : 0]
   );
 
   return { authorizationUrl: response.data.data.authorization_url, reference };
@@ -283,6 +300,7 @@ async function confirmPaystackPayment(reference, { attempts = VERIFY_MAX_ATTEMPT
     if (beforeOrder.payment.percent < 100 && order.payment.percent >= 100) {
       await markPaidInFull(payment.order_id);
     }
+    ownerShare.afterPaymentConfirmed().catch((err) => console.error("Owner share cap check failed:", err.message));
     notifyPaymentSuccess(order, order.customer_id).catch(() => {});
     notifyAdminPaymentReceived(order, payment.amount).catch(() => {});
     return { order, paymentStatus: "successful" };
