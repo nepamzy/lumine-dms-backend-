@@ -15,8 +15,9 @@ const { listBanks } = require("../distributors/distributor.service");
 //    subaccount-or-split per transaction).
 //  - The share is a FLAT amount (kobo) = min(percent of charge, remaining
 //    cap), so the cap is hit exactly and never overshot by a big payment.
-//  - Fees are shared proportionally between all parties (SPLIT_FEE_BEARER).
-const SPLIT_FEE_BEARER = "all-proportional";
+//  - Paystack fees are borne by the main (client) account, so the owner
+//    receives the full flat share (SPLIT_FEE_BEARER = "account").
+const SPLIT_FEE_BEARER = "account";
 // Pending attempts older than this stop reserving cap room (abandoned checkouts).
 const PENDING_RESERVE_HOURS = 2;
 
