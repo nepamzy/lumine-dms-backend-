@@ -1,6 +1,7 @@
 require("./instrument");
 const app = require("./app");
 const { reconcilePendingPayments } = require("./modules/payments/payment.service");
+const { startScheduler } = require("./scheduler");
 
 const PORT = process.env.PORT || 4000;
 
@@ -24,3 +25,6 @@ function runReconciliation() {
 
 setTimeout(runReconciliation, 15 * 1000);
 setInterval(runReconciliation, RECONCILE_INTERVAL_MS);
+
+// Daily batch, monthly sweep and keep-alive ping, run from inside the server.
+startScheduler();
