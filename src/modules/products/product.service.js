@@ -163,16 +163,11 @@ async function addBatch(productId, { batchNumber, quantity, expiryDate }) {
 //      that already had stock consumed by real orders keep those
 //      order_items rows untouched (we only ever zero quantity_on_hand,
 //      never delete/alter the batch or its order history).
-//   2. A fresh batch of 500 packs is created.
+//   2. A fresh batch of 10,000 bottles is created.
 //
-// PACK -> BOTTLE conversion: a batch belongs to a whole PRODUCT (flavor),
-// not one size, and pack sizes differ by size (1L = 12 bottles/pack, 50cl
-// & 35cl = 24 bottles/pack). Since a single batch has no size of its own,
-// "500 packs" is converted using the 24-bottle/pack convention (the size
-// most of the catalog uses) = 12,000 bottles. Flag this back to the team —
-// if a different basis was intended, this line is the one to change.
-const AUTO_BATCH_PACKS_PER_DAY = 500;
-const AUTO_BATCH_BOTTLES_PER_PACK = 24;
+// Each active product (flavor) gets a fresh batch of 10,000 bottles every
+// new day. The old unsold auto batch is zeroed out first (see below).
+const AUTO_BATCH_BOTTLES_PER_PRODUCT = 10000;
 const AUTO_BATCH_SHELF_LIFE_DAYS = 60; // assumption — adjust if actual shelf life differs
 
 async function runDailyBatchCreation() {
@@ -206,7 +201,7 @@ async function runDailyBatchCreation() {
     // Format: no.(4 digits) + day-of-month(no leading zero) + last-2-digits-of-year
     const batchNumber = `${String(sequenceNo).padStart(4, "0")}${today.getDate()}${String(today.getFullYear() % 100).padStart(2, "0")}`;
 
-    const bottlesPerBatch = AUTO_BATCH_PACKS_PER_DAY * AUTO_BATCH_BOTTLES_PER_PACK;
+    const bottlesPerBatch = AUTO_BATCH_BOTTLES_PER_PRODUCT;
     const expiryDate = new Date(today.getTime() + AUTO_BATCH_SHELF_LIFE_DAYS * 24 * 60 * 60 * 1000)
       .toISOString()
       .slice(0, 10);
