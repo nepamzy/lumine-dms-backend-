@@ -424,6 +424,7 @@ async function createOrder(buyerId, items, { placedByUserId } = {}) {
 async function getPaymentSummary(orderId, totalAmount) {
   const result = await db.query(
     `SELECT id, amount, status, recorded_by, note, recorded_at, paystack_reference,
+            payment_method, transfer_reference, submitted_at, review_note,
             (SELECT full_name FROM users WHERE id = order_payments.recorded_by) AS recorded_by_name
      FROM order_payments WHERE order_id = $1 ORDER BY recorded_at ASC`,
     [orderId]

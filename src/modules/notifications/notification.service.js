@@ -15,7 +15,7 @@ const APP_URL = process.env.CLIENT_URL || "http://localhost:5173";
 // failure never throws back to the caller — notifications are a side
 // effect and must never break the order, payment, or delivery flow that
 // triggered them.
-async function notify({ userId, type, channel, message, title, ctaLabel, ctaUrl, accent, highlight }) {
+async function notify({ userId, type, channel, message, title, ctaLabel, ctaUrl, accent, highlight, details }) {
   const result = await db.query(
     `INSERT INTO notifications (user_id, type, channel, message)
      VALUES ($1, $2, $3, $4) RETURNING *`,
@@ -42,7 +42,7 @@ async function notify({ userId, type, channel, message, title, ctaLabel, ctaUrl,
     const effectiveChannel = channel === "email" && !user.email && user.phone ? "sms" : channel;
 
     if (effectiveChannel === "email" && user.email) {
-      await sendEmail({ to: user.email, subject: stripEmoji(displayTitle), message, title: displayTitle, ctaLabel, ctaUrl, accent, highlight });
+      await sendEmail({ to: user.email, subject: stripEmoji(displayTitle), message, title: displayTitle, ctaLabel, ctaUrl, accent, highlight, details });
     } else if (effectiveChannel === "sms" && user.phone) {
       await sendSMS({ to: user.phone, message });
     } else {
@@ -441,10 +441,10 @@ async function getAdminUserIds() {
 // Generic admin broadcaster — every specific notifyAdmin* helper below is a
 // thin wrapper over this. Fires in parallel, all failures swallowed by
 // notify() itself, so one admin's bad email address never blocks another's.
-async function notifyAdmins({ type, title, message, ctaLabel, ctaUrl, accent, highlight }) {
+async function notifyAdmins({ type, title, message, ctaLabel, ctaUrl, accent, highlight, details }) {
   const adminIds = await getAdminUserIds();
   return Promise.all(
-    adminIds.map((id) => notify({ userId: id, type, channel: "email", title, message, ctaLabel, ctaUrl, accent, highlight }))
+    adminIds.map((id) => notify({ userId: id, type, channel: "email", title, message, ctaLabel, ctaUrl, accent, highlight, details }))
   );
 }
 
@@ -486,7 +486,75 @@ async function notifyAdminPaymentReceived(order, amount, { recordedBy } = {}) {
   });
 }
 
+// A buyer pressed "I've paid" on a manual bank transfer — goes to EVERY
+// admin account with everything needed to match it against the bank
+// statement: who, which order, how much, and the unique reference they were
+// told to put in the transfer narration.
+async function notifyAdminTransferSubmitted({ order, payment, identity, bank }) {
+  const when = new Date(payment.submitted_at || Date.now()).toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
+  return notifyAdmins({
+    type: "admin_transfer_submitted",
+    title: "💸 Transfer to confirm",
+    accent: "gold",
+    message:
+      `${identity.fullName} (${identity.roleLabel}) says they've paid for order ${order.order_number} by bank transfer.\n\n` +
+      `Please check your bank statement for the reference below, then approve or reject it in the Transfers tab.`,
+    highlight: { label: "Reference", value: payment.transfer_reference },
+    details: [
+      { label: "Name", value: identity.fullName },
+      { label: "Role", value: identity.roleLabel },
+      { label: "Order", value: order.order_number },
+      { label: "Amount", value: `₦${Number(payment.amount).toLocaleString()}` },
+      { label: "Reference", value: payment.transfer_reference },
+      { label: "Sent to", value: `${bank.accountName} · ${bank.accountNumber} · ${bank.bankName}` },
+      { label: "Marked paid", value: when },
+    ],
+    ctaLabel: "Review transfer",
+    ctaUrl: `${APP_URL}/admin?tab=transfers`,
+  });
+}
+
+async function notifyTransferSubmittedToBuyer({ order, payment, userId }) {
+  return notify({
+    userId,
+    type: "transfer_submitted",
+    channel: "email",
+    title: "⏳ Payment under review",
+    accent: "gold",
+    message:
+      `Thanks — we've got your payment notice for order ${order.order_number}. ` +
+      `It will be reviewed and checked by the admin, and you'll be notified as soon as it's confirmed.`,
+    highlight: { label: "Your reference", value: payment.transfer_reference },
+    details: [
+      { label: "Order", value: order.order_number },
+      { label: "Amount", value: `₦${Number(payment.amount).toLocaleString()}` },
+    ],
+    ctaLabel: "View order",
+    ctaUrl: `${APP_URL}/orders/${order.id}`,
+  });
+}
+
+async function notifyTransferRejected({ order, payment, userId, note }) {
+  return notify({
+    userId,
+    type: "transfer_rejected",
+    channel: "email",
+    title: "⚠️ Payment not confirmed",
+    accent: "navy",
+    message:
+      `We couldn't confirm your payment for order ${order.order_number} (reference ${payment.transfer_reference || "n/a"}).` +
+      (note ? `\n\nNote from admin: ${note}` : "") +
+      `\n\nIf you've already sent the money, please contact us with your transfer receipt.`,
+    highlight: { label: "Amount", value: `₦${Number(payment.amount).toLocaleString()}` },
+    ctaLabel: "View order",
+    ctaUrl: `${APP_URL}/orders/${order.id}`,
+  });
+}
+
 module.exports = {
+  notifyAdminTransferSubmitted,
+  notifyTransferSubmittedToBuyer,
+  notifyTransferRejected,
   notify,
   notifyOrderCreated,
   notifyPaymentSuccess,

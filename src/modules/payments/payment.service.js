@@ -5,6 +5,7 @@ const { getOrderById, validatePaymentAmount, markPaidInFull } = require("../orde
 const { notifyPaymentSuccess, notifyAdminPaymentReceived } = require("../notifications/notification.service");
 const { paystackClient } = require("../../config/paystack");
 const ownerShare = require("../owner/owner.service");
+const { isManualTransferMode } = require("../../config/manualTransfer");
 
 // Paystack Nigeria's standard fee schedule (local cards/bank transfer):
 // 1.5% + N100, the N100 flat portion waived under N2,500, whole fee capped
@@ -269,6 +270,13 @@ async function confirmPaystackPayment(reference, { attempts = VERIFY_MAX_ATTEMPT
     return { order: await getOrderById(payment.order_id), paymentStatus: "successful" };
   }
 
+  // Manual bank-transfer mode: Paystack is cut off, so never ask it (or act
+  // on its answer) — a payment that really went through must not be flipped
+  // to "failed" here. Admin settles any leftover Paystack rows by hand.
+  if (isManualTransferMode()) {
+    return { order: await getOrderById(payment.order_id), paymentStatus: payment.status };
+  }
+
   const transaction = await fetchPaystackTransaction(reference, attempts);
 
   await db.query(
@@ -346,6 +354,7 @@ const RECONCILE_LOOKBACK_HOURS = 48;
 const RECONCILE_BATCH_SIZE = 25;
 
 async function reconcilePendingPayments() {
+  if (isManualTransferMode()) return 0;
   const { rows } = await db.query(
     `SELECT paystack_reference FROM order_payments
      WHERE status = 'pending'
