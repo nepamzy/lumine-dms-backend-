@@ -2,17 +2,10 @@ const asyncHandler = require("../../utils/asyncHandler");
 const ApiError = require("../../utils/ApiError");
 const db = require("../../config/db");
 const paymentService = require("./payment.service");
-const transferService = require("./transfer.service");
-const { isManualTransferMode, getBankDetails } = require("../../config/manualTransfer");
 
 const initializeHandler = asyncHandler(async (req, res) => {
   const { orderId, amount } = req.body;
   if (!orderId || !amount) throw new ApiError(400, "orderId and amount are required");
-
-  if (isManualTransferMode()) {
-    const data = await transferService.initializeManualTransfer(orderId, Number(amount), req.user.id);
-    return res.json({ success: true, data: { manual: true, ...data } });
-  }
 
   const userResult = await db.query("SELECT email FROM users WHERE id = $1", [req.user.id]);
   const { authorizationUrl, reference } = await paymentService.initializePaystackPayment(
@@ -26,10 +19,6 @@ const initializeHandler = asyncHandler(async (req, res) => {
 
 // Public — Paystack calls this directly. Signature is verified against the raw body.
 const webhookHandler = asyncHandler(async (req, res) => {
-  // Manual bank-transfer mode: acknowledge (so Paystack never disables the
-  // endpoint over errors) but do nothing — no status changes at all.
-  if (isManualTransferMode()) return res.sendStatus(200);
-
   const signature = req.headers["x-paystack-signature"];
   const isValid = paymentService.isValidWebhookSignature(req.body, signature);
 
@@ -67,37 +56,4 @@ const reconcileHandler = asyncHandler(async (req, res) => {
   res.json({ success: true, data: { checked } });
 });
 
-const transferInfoHandler = asyncHandler(async (req, res) => {
-  res.json({ success: true, data: { manualMode: isManualTransferMode(), bank: getBankDetails() } });
-});
-
-const submitTransferHandler = asyncHandler(async (req, res) => {
-  const data = await transferService.submitManualTransfer(req.params.id, req.user.id);
-  res.json({ success: true, data });
-});
-
-const pendingTransfersHandler = asyncHandler(async (req, res) => {
-  res.json({ success: true, data: await transferService.listPendingForReview() });
-});
-
-const approveTransferHandler = asyncHandler(async (req, res) => {
-  const { order } = await transferService.approveTransfer(req.params.id, req.user.id, req.body || {});
-  res.json({ success: true, data: order });
-});
-
-const rejectTransferHandler = asyncHandler(async (req, res) => {
-  const { order } = await transferService.rejectTransfer(req.params.id, req.user.id, req.body || {});
-  res.json({ success: true, data: order });
-});
-
-module.exports = {
-  initializeHandler,
-  webhookHandler,
-  verifyHandler,
-  reconcileHandler,
-  transferInfoHandler,
-  submitTransferHandler,
-  pendingTransfersHandler,
-  approveTransferHandler,
-  rejectTransferHandler,
-};
+module.exports = { initializeHandler, webhookHandler, verifyHandler, reconcileHandler };

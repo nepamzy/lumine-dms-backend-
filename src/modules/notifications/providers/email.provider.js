@@ -18,10 +18,7 @@ const BRAND = {
 // (payment received, approved, welcome), navy for a neutral/administrative
 // one. Kept to three so every email still visually agrees with the others
 // rather than becoming its own thing per call site.
-const escapeHtml = (v) =>
-  String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-function renderEmailHtml({ title, message, ctaLabel, ctaUrl, accent = "gold", highlight, details }) {
+function renderEmailHtml({ title, message, ctaLabel, ctaUrl, accent = "gold", highlight }) {
   const accentColor = accent === "green" ? BRAND.green : accent === "navy" ? BRAND.navy : BRAND.gold;
 
   const bodyHtml = String(message)
@@ -38,22 +35,6 @@ function renderEmailHtml({ title, message, ctaLabel, ctaUrl, accent = "gold", hi
          <tr><td style="padding:14px 16px;background-color:#ffffff;color:${BRAND.navy};font-size:22px;font-weight:800;">${highlight.value}</td></tr>
        </table>`
     : "";
-
-  // Optional label/value rows (e.g. a transaction's reference, buyer, bank).
-  // Values are escaped — they can contain user-supplied names.
-  const detailsHtml =
-    Array.isArray(details) && details.length
-      ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:4px 0 20px 0;border:1px solid #e5e1d8;border-radius:8px;overflow:hidden;">
-         ${details
-           .map(
-             (d, i) => `<tr style="background-color:${i % 2 ? "#faf8f3" : "#ffffff"};">
-           <td style="padding:10px 16px;color:${BRAND.gray};font-size:12px;width:38%;">${escapeHtml(d.label)}</td>
-           <td style="padding:10px 16px;color:${BRAND.navy};font-size:14px;font-weight:700;">${escapeHtml(d.value)}</td>
-         </tr>`
-           )
-           .join("")}
-       </table>`
-      : "";
 
   const cta = ctaLabel && ctaUrl
     ? `<tr><td style="padding:8px 0 4px 0;">
@@ -82,7 +63,6 @@ function renderEmailHtml({ title, message, ctaLabel, ctaUrl, accent = "gold", hi
                 <h1 style="margin:0 0 16px 0;color:${BRAND.navy};font-size:19px;font-weight:800;">${title}</h1>
                 ${bodyHtml}
                 ${highlightHtml}
-                ${detailsHtml}
                 <table role="presentation" cellpadding="0" cellspacing="0">${cta}</table>
               </td>
             </tr>
@@ -120,7 +100,7 @@ function renderEmailHtml({ title, message, ctaLabel, ctaUrl, accent = "gold", hi
 // present they drive the branded HTML template above, sent alongside the
 // plain-text fallback every client still gets. Passing html directly skips
 // template generation entirely, for a caller that wants full control.
-async function sendEmail({ to, subject, message, title, ctaLabel, ctaUrl, accent, highlight, details, html }) {
+async function sendEmail({ to, subject, message, title, ctaLabel, ctaUrl, accent, highlight, html }) {
   const apiKey = process.env.BREVO_API_KEY;
   const senderEmail = process.env.BREVO_SENDER_EMAIL;
   const senderName = process.env.BREVO_SENDER_NAME || "Lumine";
@@ -131,7 +111,7 @@ async function sendEmail({ to, subject, message, title, ctaLabel, ctaUrl, accent
     return;
   }
 
-  const htmlContent = html || renderEmailHtml({ title: title || subject, message, ctaLabel, ctaUrl, accent, highlight, details });
+  const htmlContent = html || renderEmailHtml({ title: title || subject, message, ctaLabel, ctaUrl, accent, highlight });
 
   await axios.post(
     "https://api.brevo.com/v3/smtp/email",
