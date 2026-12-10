@@ -157,7 +157,22 @@ async function initializePaystackPayment(orderId, amount, buyer) {
 
   let response;
   try {
-    response = await paystackClient().post("/transaction/initialize", initPayload);
+    try {
+      response = await paystackClient().post("/transaction/initialize", initPayload);
+    } catch (firstErr) {
+      // The owner-share subaccount can be missing on the connected Paystack
+      // account (e.g. after switching accounts). Never let that block a
+      // customer's payment: retry once without the optional owner split.
+      const missingSub = firstErr.response?.status === 400 && /subaccount/i.test(JSON.stringify(firstErr.response?.data || ""));
+      if (ownerSplit && !subaccountCode && missingSub) {
+        console.error("Owner share subaccount not found on Paystack; retrying payment without the split.");
+        const { split, ...unsplit } = initPayload;
+        ownerSplit = null;
+        response = await paystackClient().post("/transaction/initialize", unsplit);
+      } else {
+        throw firstErr;
+      }
+    }
   } catch (err) {
     // Previously swallowed entirely — every failed payment attempt showed
     // the same generic message with zero trace of why, server-side. Log

@@ -119,14 +119,24 @@ async function saveAccount({ bankCode, accountNumber }) {
 
   let code = cfg.subaccount_code;
   try {
+    let updated = false;
     if (code) {
-      await paystackClient().put(`/subaccount/${code}`, {
-        business_name: businessName,
-        settlement_bank: bankCode,
-        account_number: accountNumber,
-        active: true,
-      });
-    } else {
+      try {
+        await paystackClient().put(`/subaccount/${code}`, {
+          business_name: businessName,
+          settlement_bank: bankCode,
+          account_number: accountNumber,
+          active: true,
+        });
+        updated = true;
+      } catch (putErr) {
+        // Code belongs to a different Paystack account (or was deleted):
+        // fall through and create a fresh subaccount on the connected one.
+        if (![400, 404].includes(putErr.response?.status)) throw putErr;
+        code = null;
+      }
+    }
+    if (!updated) {
       const r = await paystackClient().post("/subaccount", {
         business_name: businessName,
         settlement_bank: bankCode,
