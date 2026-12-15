@@ -49,7 +49,8 @@ async function findClosestDistributor(client, { state, localGovernment }) {
   return sameState.rows.length > 0 ? sameState.rows[0].id : null;
 }
 
-const SALT_ROUNDS = 12;
+const SALT_ROUNDS = 10;
+const LOGIN_HASH_ROUNDS = 10;
 
 // login() and resetPassword() both SELECT u.* to get the full row, which
 // picks up internal-only columns (password_hash, and the OTP/reset-session
@@ -287,6 +288,16 @@ async function login({ email, password }) {
   }
   if (user.status === "pending") {
     throw new ApiError(403, "Your account is pending approval.");
+  }
+
+  // Older hashes were made at cost 12, which is slow on the small free
+  // server. Quietly re-save at cost 10 (still a sound setting) so later
+  // logins are about 4x faster. Done in the background, never blocks login.
+  if (bcrypt.getRounds(user.password_hash) > LOGIN_HASH_ROUNDS) {
+    bcrypt
+      .hash(password, LOGIN_HASH_ROUNDS)
+      .then((h) => db.query("UPDATE users SET password_hash = $1 WHERE id = $2", [h, user.id]))
+      .catch(() => {});
   }
 
   const tokenPayload = { id: user.id, role: user.role };

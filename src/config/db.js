@@ -13,6 +13,11 @@ const pool = new Pool({
     process.env.NODE_ENV === "production"
       ? { rejectUnauthorized: false }
       : false,
+  // Keep connections warm. The default (10 s idle) meant almost every login
+  // after a quiet moment paid for a brand-new TLS connection to the database.
+  idleTimeoutMillis: 10 * 60 * 1000,
+  keepAlive: true,
+  max: 10,
 });
 
 pool.on("error", (err) => {
