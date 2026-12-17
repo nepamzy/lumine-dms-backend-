@@ -19,10 +19,12 @@ const pool = new Pool({
 });
 
 pool.on("error", (err) => {
-  console.error("Unexpected database error:", err);
-  // A long-running server restarts cleanly; a serverless function must not
-  // kill itself over one dropped idle connection.
-  if (!onServerless) process.exit(1);
+  // An idle connection was dropped (the database pooler restarts or recycles
+  // connections now and then). The pool discards that one connection and
+  // opens a fresh one on the next query, so the server must keep running.
+  // Exiting here used to crash the whole API and cause minutes of
+  // "can't reach Lumine" until Render restarted it.
+  console.error("Idle database connection dropped:", err && err.message);
 });
 
 module.exports = {
