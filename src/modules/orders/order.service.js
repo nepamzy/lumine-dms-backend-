@@ -145,7 +145,7 @@ async function assertCanPlaceOrder(client, buyerId) {
 // then applies to every line, each at its own product/size price within
 // that tier. This needed two passes: first tally every item's own pack
 // count to get the order-wide total, then price everything against it.
-async function buildOrderItemRows(client, buyer, items) {
+async function buildOrderItemRows(client, buyer, items, { allowUnavailableVariantIds = [] } = {}) {
   let totalAmount = 0;
   let totalPacks = 0;
   const orderItemRows = []; // { productId, variantId, batchId, quantity, unitPrice }
@@ -158,7 +158,7 @@ async function buildOrderItemRows(client, buyer, items) {
     }
 
     const variantResult = await client.query(
-      `SELECT v.id AS variant_id, v.product_id, v.size, v.pack_price, p.is_active, p.name AS product_name
+      `SELECT v.id AS variant_id, v.product_id, v.size, v.pack_price, v.is_available, p.is_active, p.name AS product_name
        FROM product_variants v
        JOIN products p ON p.id = v.product_id
        WHERE v.id = $1`,
@@ -170,6 +170,14 @@ async function buildOrderItemRows(client, buyer, items) {
     const variant = variantResult.rows[0];
     if (!variant.is_active) {
       throw new ApiError(400, `This product is no longer available`);
+    }
+    // A size admin has switched off. An existing order being edited may keep
+    // lines it already had; nothing new of that size can be added.
+    if (variant.is_available === false && !allowUnavailableVariantIds.includes(String(item.variantId))) {
+      throw new ApiError(
+        400,
+        `${variant.product_name} ${variant.size} is not available right now. Please get in touch with the team to know when it will be.`
+      );
     }
     if (variant.pack_price == null) {
       throw new ApiError(400, `No price configured for this product yet`);
@@ -806,9 +814,10 @@ async function editOrderItems(orderId, items, actingUser) {
 
     // Release the old reservation before re-pricing/re-reserving the new items
     const oldItems = await client.query(
-      `SELECT batch_id, quantity FROM order_items WHERE order_id = $1`,
+      `SELECT batch_id, quantity, variant_id FROM order_items WHERE order_id = $1`,
       [orderId]
     );
+    const previousVariantIds = oldItems.rows.map((r) => String(r.variant_id));
     for (const item of oldItems.rows) {
       await client.query(
         `UPDATE product_batches SET quantity_on_hand = quantity_on_hand + $1 WHERE id = $2`,
@@ -820,7 +829,8 @@ async function editOrderItems(orderId, items, actingUser) {
     const { orderItemRows, totalAmount } = await buildOrderItemRows(
       client,
       { id: order.customer_id, kind: buyerKind },
-      items
+      items,
+      { allowUnavailableVariantIds: previousVariantIds }
     );
 
     for (const row of orderItemRows) {

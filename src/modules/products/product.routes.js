@@ -13,6 +13,7 @@ const {
   expiringHandler,
   getVariantsHandler,
   createVariantHandler,
+  setVariantAvailabilityHandler,
   runDailyBatchHandler,
 } = require("./product.controller");
 
@@ -22,6 +23,7 @@ router.get("/expiring", authenticate, authorize("admin"), expiringHandler);
 router.get("/:id", getOneHandler);
 router.get("/:id/variants", getVariantsHandler);
 router.post("/:id/variants", authenticate, authorize("admin"), createVariantHandler);
+router.patch("/:id/variants/:variantId", authenticate, authorize("admin"), setVariantAvailabilityHandler);
 
 // Admin-only catalog management
 router.post("/", authenticate, authorize("admin"), createHandler);

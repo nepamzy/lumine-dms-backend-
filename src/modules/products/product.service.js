@@ -344,6 +344,17 @@ async function createVariant(productId, { size, sku, imageUrl, tiers }) {
   }
 }
 
+// Admin: switch one size on or off. Off = shoppers see "not available".
+async function setVariantAvailability(productId, variantId, isAvailable) {
+  if (typeof isAvailable !== "boolean") throw new ApiError(400, "isAvailable (true/false) is required");
+  const result = await db.query(
+    `UPDATE product_variants SET is_available = $3 WHERE id = $2 AND product_id = $1 RETURNING *`,
+    [productId, variantId, isAvailable]
+  );
+  if (result.rows.length === 0) throw new ApiError(404, "Size not found for this product");
+  return result.rows[0];
+}
+
 // Given a variant and desired quantity, finds the matching price tier
 function resolveTierPrice(tiers, quantity) {
   for (const tier of tiers) {
@@ -367,6 +378,7 @@ module.exports = {
   reserveStockFEFO,
   getVariantsWithTiers,
   createVariant,
+  setVariantAvailability,
   resolveTierPrice,
   runDailyBatchCreation,
 };

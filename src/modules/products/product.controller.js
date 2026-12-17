@@ -66,6 +66,14 @@ const createVariantHandler = asyncHandler(async (req, res) => {
   const variant = await productService.createVariant(req.params.id, { size, sku, imageUrl, tiers });
   res.status(201).json({ success: true, data: variant });
 });
+const setVariantAvailabilityHandler = asyncHandler(async (req, res) => {
+  const variant = await productService.setVariantAvailability(
+    req.params.id,
+    req.params.variantId,
+    req.body?.isAvailable
+  );
+  res.json({ success: true, data: variant });
+});
 const runDailyBatchHandler = asyncHandler(async (req, res) => {
   const result = await productService.runDailyBatchCreation();
   res.json({ success: true, data: result });
@@ -83,5 +91,6 @@ module.exports = {
   expiringHandler,
   getVariantsHandler,
   createVariantHandler,
+  setVariantAvailabilityHandler,
   runDailyBatchHandler,
 };
