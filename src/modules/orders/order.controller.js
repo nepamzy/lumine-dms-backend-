@@ -91,6 +91,14 @@ const logPaymentHandler = asyncHandler(async (req, res) => {
   res.json({ success: true, data: order });
 });
 
+const reversePaymentHandler = asyncHandler(async (req, res) => {
+  const { reason, notifyBuyer } = req.body || {};
+  const order = await orderService.reversePayment(req.params.id, req.params.paymentId, req.user, reason, {
+    notifyBuyer: notifyBuyer !== false,
+  });
+  res.json({ success: true, data: order });
+});
+
 const confirmTransportHandler = asyncHandler(async (req, res) => {
   const order = await orderService.confirmTransport(req.params.id, req.user);
   res.json({ success: true, data: order });
@@ -124,6 +132,7 @@ module.exports = {
   updateStatusHandler,
   assignDistributorHandler,
   logPaymentHandler,
+  reversePaymentHandler,
   confirmTransportHandler,
   confirmReceivedHandler,
   listExpiringHandler,

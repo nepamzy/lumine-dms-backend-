@@ -14,6 +14,7 @@ const {
   updateStatusHandler,
   assignDistributorHandler,
   logPaymentHandler,
+  reversePaymentHandler,
   confirmTransportHandler,
   confirmReceivedHandler,
   listExpiringHandler,
@@ -44,6 +45,7 @@ router.patch("/:id/restore", authorize("admin"), restoreHandler);
 router.patch("/:id/status", authorize("admin", "distributor"), updateStatusHandler);
 router.patch("/:id/assign-distributor", authorize("admin"), assignDistributorHandler);
 router.post("/:id/payments", authorize("customer", "distributor", "admin"), logPaymentHandler);
+router.post("/:id/payments/:paymentId/reverse", authorize("admin"), reversePaymentHandler);
 router.patch("/:id/confirm-transport", authorize("admin"), confirmTransportHandler);
 router.patch("/:id/confirm-received", authorize("admin", "customer", "distributor"), confirmReceivedHandler);
 

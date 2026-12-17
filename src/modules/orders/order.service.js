@@ -1,7 +1,7 @@
 const db = require("../../config/db");
 const ApiError = require("../../utils/ApiError");
 const { reserveStockFEFO } = require("../products/product.service");
-const { notify, notifyOrderCreated, notifyDistributorAssigned, notifyOutForDelivery, notifyPaymentSuccess, notifyAdminOrderPlaced, notifyAdminPaymentReceived, notifyOrderCancelled, notifyOrderEdited, notifyShortfallRecorded } = require("../notifications/notification.service");
+const { notify, notifyOrderCreated, notifyDistributorAssigned, notifyOutForDelivery, notifyPaymentSuccess, notifyAdminOrderPlaced, notifyAdminPaymentReceived, notifyPaymentReversed, notifyAdminPaymentReversed, notifyOrderCancelled, notifyOrderEdited, notifyShortfallRecorded } = require("../notifications/notification.service");
 
 function generateOrderNumber() {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -424,7 +424,9 @@ async function createOrder(buyerId, items, { placedByUserId } = {}) {
 async function getPaymentSummary(orderId, totalAmount) {
   const result = await db.query(
     `SELECT id, amount, status, recorded_by, note, recorded_at, paystack_reference,
-            (SELECT full_name FROM users WHERE id = order_payments.recorded_by) AS recorded_by_name
+            reversed_at, reversal_reason,
+            (SELECT full_name FROM users WHERE id = order_payments.recorded_by) AS recorded_by_name,
+            (SELECT full_name FROM users WHERE id = order_payments.reversed_by) AS reversed_by_name
      FROM order_payments WHERE order_id = $1 ORDER BY recorded_at ASC`,
     [orderId]
   );
@@ -1105,6 +1107,81 @@ async function logPayment(orderId, amount, actingUser, note, { percentOfTotal } 
   return updatedOrder;
 }
 
+// Admin-only "deauthorise": undoes a payment an admin manually authorised
+// by mistake (e.g. recorded on the wrong person's order, or recorded before
+// the money actually arrived). Mirrors logPayment: the row is kept for the
+// audit trail but flipped to 'reversed', so every total, report, rep sales
+// figure and Target Overview number — which all count only status
+// 'successful' — drops it automatically. If the order is no longer fully
+// paid because of this, its paid-in-full stamp (and any Target Overview
+// sweep) is cleared too, so it stops being credited to a month it didn't
+// earn. Payments confirmed by Paystack are real money and can't be undone
+// here — those go through a Paystack refund.
+async function reversePayment(orderId, paymentId, actingUser, reason, { notifyBuyer = true } = {}) {
+  if (actingUser.role !== "admin") throw new ApiError(403, "Only admin can deauthorise a payment");
+  const cleanReason = String(reason || "").trim();
+  if (cleanReason.length < 3) throw new ApiError(400, "Please give a short reason for deauthorising this payment");
+
+  const client = await db.pool.connect();
+  let reversedAmount;
+  try {
+    await client.query("BEGIN");
+    const found = await client.query(
+      `SELECT * FROM order_payments WHERE id = $1 AND order_id = $2 FOR UPDATE`,
+      [paymentId, orderId]
+    );
+    const payment = found.rows[0];
+    if (!payment) throw new ApiError(404, "Payment not found on this order");
+    if (payment.status === "reversed") throw new ApiError(400, "This payment has already been deauthorised");
+    if (payment.status !== "successful") {
+      throw new ApiError(400, "Only a confirmed payment can be deauthorised");
+    }
+    if (payment.paystack_reference) {
+      throw new ApiError(
+        400,
+        "This payment was confirmed by Paystack, so real money moved. It can't be deauthorised here — refund it from the Paystack dashboard instead."
+      );
+    }
+    reversedAmount = Number(payment.amount);
+
+    await client.query(
+      `UPDATE order_payments
+       SET status = 'reversed', reversed_at = now(), reversed_by = $2, reversal_reason = $3
+       WHERE id = $1`,
+      [paymentId, actingUser.id, cleanReason.slice(0, 255)]
+    );
+
+    const paid = await client.query(
+      `SELECT COALESCE(SUM(amount), 0) AS paid FROM order_payments WHERE order_id = $1 AND status = 'successful'`,
+      [orderId]
+    );
+    const orderRow = await client.query(`SELECT total_amount FROM orders WHERE id = $1`, [orderId]);
+    const stillFull = Number(paid.rows[0].paid) >= Number(orderRow.rows[0].total_amount);
+    if (!stillFull) {
+      await client.query(
+        `UPDATE orders SET paid_in_full_at = NULL, moved_to_target_overview_at = NULL, updated_at = now() WHERE id = $1`,
+        [orderId]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const updatedOrder = await getOrderById(orderId);
+  if (notifyBuyer) {
+    notifyPaymentReversed(updatedOrder, updatedOrder.customer_id, reversedAmount).catch(() => {});
+  }
+  notifyAdminPaymentReversed(updatedOrder, reversedAmount, {
+    reversedBy: actingUser.full_name || "An admin",
+    reason: cleanReason,
+  }).catch(() => {});
+  return updatedOrder;
+}
+
 // Records the moment an order's payments first reach 100% — this is what
 // determines which month it gets credited to in Target Overview, NOT the
 // month it was originally placed. The IS NULL guard makes this safe to call
@@ -1322,6 +1399,7 @@ module.exports = {
   listDeletedOrders,
   assignDistributor,
   logPayment,
+  reversePayment,
   markPaidInFull,
   runMonthlyTargetSweep,
   confirmTransport,

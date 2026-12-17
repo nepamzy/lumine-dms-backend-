@@ -486,6 +486,38 @@ async function notifyAdminPaymentReceived(order, amount, { recordedBy } = {}) {
   });
 }
 
+// Tells the buyer a payment recorded on their order was taken back (it was
+// entered by mistake), so a correction always follows the earlier
+// "payment received" message.
+async function notifyPaymentReversed(order, customerId, amount) {
+  const remaining = Math.max(0, Number(order.total_amount) - (order.payment?.totalPaid ?? 0));
+  return notify({
+    userId: customerId,
+    type: "payment_reversed",
+    channel: "email",
+    title: "Payment correction",
+    accent: "gold",
+    message:
+      `A payment of ₦${Number(amount).toLocaleString()} that was recorded on your order ${order.order_number} was entered by mistake and has been removed.\n\n` +
+      `Your order balance has been updated to reflect this. If you believe this is wrong, please contact Lumine support.`,
+    highlight: { label: "Balance Remaining", value: `₦${remaining.toLocaleString()}` },
+    ctaLabel: "View order",
+    ctaUrl: `${APP_URL}/orders/${order.id}`,
+  });
+}
+
+async function notifyAdminPaymentReversed(order, amount, { reversedBy, reason } = {}) {
+  return notifyAdmins({
+    type: "admin_payment_reversed",
+    title: "↩️ Payment deauthorised",
+    accent: "gold",
+    message: `${reversedBy || "An admin"} deauthorised a payment on order ${order.order_number}.${reason ? ` Reason: ${reason}` : ""}`,
+    highlight: { label: "Amount", value: `₦${Number(amount).toLocaleString()}` },
+    ctaLabel: "View order",
+    ctaUrl: `${APP_URL}/orders/${order.id}`,
+  });
+}
+
 module.exports = {
   notify,
   notifyOrderCreated,
@@ -503,6 +535,8 @@ module.exports = {
   notifyAdminNewSignup,
   notifyAdminOrderPlaced,
   notifyAdminPaymentReceived,
+  notifyPaymentReversed,
+  notifyAdminPaymentReversed,
   listForUser,
   subscribeToPush,
   unsubscribeFromPush,

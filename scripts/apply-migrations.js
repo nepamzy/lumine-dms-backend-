@@ -32,6 +32,7 @@ const PENDING_MIGRATIONS = [
   { file: "031_sales_rep_approval_cycles.sql", table: "distributors", column: "approved_at" },
   { file: "032_owner_revenue_share.sql", table: "owner_revenue_share", column: "subaccount_code" },
   { file: "033_manual_bank_transfers.sql", table: "order_payments", column: "transfer_reference" },
+  { file: "034_payment_reversals.sql", table: "order_payments", column: "reversed_at" },
 ];
 
 async function main() {
