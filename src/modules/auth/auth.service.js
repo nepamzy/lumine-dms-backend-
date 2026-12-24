@@ -483,14 +483,74 @@ async function changePassword(userId, currentPassword, newPassword) {
   if (!matches) throw new ApiError(401, "Current password is incorrect");
 
   const newHash = await bcrypt.hash(newPassword, SALT_ROUNDS);
-  await db.query("UPDATE users SET password_hash = $1 WHERE id = $2", [newHash, userId]);
+  await db.query(
+    "UPDATE users SET password_hash = $1, reset_session_id = NULL, reset_otp_hash = NULL, reset_otp_expires_at = NULL WHERE id = $2",
+    [newHash, userId]
+  );
 }
+
 const OTP_LENGTH = 6;
 const OTP_TTL_MINUTES = 10;
+// One an admin passes on, on WhatsApp or a call, may be read hours later.
+const ADMIN_OTP_TTL_MINUTES = 24 * 60;
 const MAX_OTP_ATTEMPTS = 5;
 
 function generateOtp() {
   return crypto.randomInt(0, 10 ** OTP_LENGTH).toString().padStart(OTP_LENGTH, "0");
+}
+
+// Replaces whatever code this person had.
+async function saveNewCode(userId, minutes) {
+  const code = generateOtp();
+  const expiresAt = new Date(Date.now() + minutes * 60 * 1000);
+  await db.query(
+    `UPDATE users SET reset_otp_hash = $1, reset_otp_expires_at = $2, reset_otp_attempts = 0 WHERE id = $3`,
+    [await bcrypt.hash(code, SALT_ROUNDS), expiresAt, userId]
+  );
+  return { code, expiresAt };
+}
+
+const canEmail = (user) => /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(user.email || "");
+
+// Codes people ask for themselves last ten minutes, so one with longer than
+// that to go came from an admin.
+const isFromAdmin = (expiresAt) => new Date(expiresAt) - Date.now() > OTP_TTL_MINUTES * 60 * 1000;
+
+// For a customer we can't email, who has no other way to get a code: an admin
+// makes one and passes it on. The code page takes it like any other. Every one
+// is written to audit_logs, without the code.
+async function makePasswordCode(customerId, adminId) {
+  const result = await db.query(
+    `SELECT u.id, u.email, u.status, cp.registered_by_distributor_id
+     FROM users u
+     LEFT JOIN customer_profiles cp ON cp.user_id = u.id
+     WHERE u.id = $1 AND u.role = 'customer' AND u.deleted_at IS NULL`,
+    [customerId]
+  );
+  const customer = result.rows[0];
+  if (!customer) throw new ApiError(404, "Customer not found");
+  assertMaySignIn(customer);
+  if (canEmail(customer)) {
+    throw new ApiError(400, "This customer has an email, so they can get a code themselves from the sign-in page.");
+  }
+
+  await db.query(
+    `INSERT INTO audit_logs (user_id, action, entity, entity_id) VALUES ($1, 'password_code_made', 'customer', $2)`,
+    [adminId, customer.id]
+  );
+  return saveNewCode(customer.id, ADMIN_OTP_TTL_MINUTES);
+}
+
+// Until when the code an admin made still works. Null once it's used up, so
+// the admin can see that the customer is back in.
+async function passwordCodeUntil(customerId) {
+  const result = await db.query(
+    `SELECT u.reset_otp_expires_at FROM users u
+     WHERE u.id = $1 AND u.reset_otp_hash IS NOT NULL AND u.reset_otp_attempts < $2`,
+    [customerId, MAX_OTP_ATTEMPTS]
+  );
+  const until = result.rows[0]?.reset_otp_expires_at;
+  return until && isFromAdmin(until) ? until : null;
 }
 
 // Deliberately silent about whether the identifier has an account — the
@@ -504,14 +564,11 @@ async function forgotPassword(email) {
   const [user] = await accountsFor(email);
   if (!user) return;
 
-  const code = generateOtp();
-  const codeHash = await bcrypt.hash(code, SALT_ROUNDS);
-  const expiresAt = new Date(Date.now() + OTP_TTL_MINUTES * 60 * 1000);
+  // An admin gave this person a code that still works. A new one would replace
+  // it, and we have no email to send it to.
+  if (!canEmail(user) && isFromAdmin(user.reset_otp_expires_at)) return;
 
-  await db.query(
-    `UPDATE users SET reset_otp_hash = $1, reset_otp_expires_at = $2, reset_otp_attempts = 0 WHERE id = $3`,
-    [codeHash, expiresAt, user.id]
-  );
+  const { code } = await saveNewCode(user.id, OTP_TTL_MINUTES);
 
   const message = `Your Lumine password reset code is ${code}. It expires in ${OTP_TTL_MINUTES} minutes. If you didn't request this, you can ignore this message.`;
 
@@ -533,14 +590,14 @@ async function forgotPassword(email) {
 }
 
 // Returns a short-lived reset token on success — proof of identity for the
-// next step, but not a login session. The code itself is single-use: a
-// correct guess clears the stored hash immediately so it can't be replayed.
+// next step, but not a login session. The code stays good until a new password
+// is saved with it, so somebody who closes the page half way can come back.
 async function verifyResetOtp(email, code) {
   if (!email || !code) throw new ApiError(400, "Email/phone and code are required");
 
   const [user] = await accountsFor(email);
   if (!user || !user.reset_otp_hash) {
-    throw new ApiError(400, "Invalid or expired code");
+    throw new ApiError(400, "This code doesn't work any more. Ask for a new one.");
   }
 
   if (user.reset_otp_attempts >= MAX_OTP_ATTEMPTS) {
@@ -558,12 +615,7 @@ async function verifyResetOtp(email, code) {
   }
 
   const sessionId = crypto.randomUUID();
-  await db.query(
-    `UPDATE users
-     SET reset_otp_hash = NULL, reset_otp_expires_at = NULL, reset_otp_attempts = 0, reset_session_id = $2
-     WHERE id = $1`,
-    [user.id, sessionId]
-  );
+  await db.query("UPDATE users SET reset_session_id = $1 WHERE id = $2", [sessionId, user.id]);
 
   return signPasswordResetToken({ id: user.id, sid: sessionId });
 }
@@ -599,15 +651,15 @@ async function resetPassword(resetToken, newPassword) {
 
   // The JWT signature only proves we issued this token, not that it hasn't
   // already been redeemed — reset_session_id is the actual single-use check,
-  // cleared in the same statement that applies the new password so a
-  // replayed token can never land twice.
+  // cleared in the same statement that applies the new password so neither a
+  // replayed token nor the code can ever land twice.
   if (!decoded.sid || decoded.sid !== user.reset_session_id) {
     throw new ApiError(401, "This reset link has already been used. Start the forgot-password process again.");
   }
 
   const newHash = await bcrypt.hash(newPassword, SALT_ROUNDS);
   await db.query(
-    "UPDATE users SET password_hash = $1, reset_session_id = NULL WHERE id = $2",
+    "UPDATE users SET password_hash = $1, reset_session_id = NULL, reset_otp_hash = NULL, reset_otp_expires_at = NULL WHERE id = $2",
     [newHash, user.id]
   );
   await db.query("DELETE FROM sessions WHERE user_id = $1", [user.id]);
@@ -644,6 +696,8 @@ module.exports = {
   changePassword,
   acknowledgePaymentNotice,
   updateLocation,
+  makePasswordCode,
+  passwordCodeUntil,
   forgotPassword,
   verifyResetOtp,
   resetPassword,
