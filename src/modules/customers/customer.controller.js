@@ -1,5 +1,6 @@
 const asyncHandler = require("../../utils/asyncHandler");
 const customerService = require("./customer.service");
+const authService = require("../auth/auth.service");
 
 const listHandler = asyncHandler(async (req, res) => {
   const customers = await customerService.listCustomers({ distributorId: req.query.distributorId });
@@ -14,8 +15,11 @@ const reassignDistributorHandler = asyncHandler(async (req, res) => {
 });
 
 const historyHandler = asyncHandler(async (req, res) => {
-  const history = await customerService.getCustomerHistory(req.params.id);
-  res.json({ success: true, data: history });
+  const [history, passwordCodeUntil] = await Promise.all([
+    customerService.getCustomerHistory(req.params.id),
+    authService.passwordCodeUntil(req.params.id),
+  ]);
+  res.json({ success: true, data: { ...history, passwordCodeUntil } });
 });
 
 const removeHandler = asyncHandler(async (req, res) => {
@@ -23,4 +27,10 @@ const removeHandler = asyncHandler(async (req, res) => {
   res.json({ success: true, message: "Removed" });
 });
 
-module.exports = { listHandler, reassignDistributorHandler, historyHandler, removeHandler };
+// Answers with { code, expiresAt }. This is the only time the code can be seen.
+const passwordCodeHandler = asyncHandler(async (req, res) => {
+  const made = await authService.makePasswordCode(req.params.id, req.user.id);
+  res.status(201).json({ success: true, data: made });
+});
+
+module.exports = { listHandler, reassignDistributorHandler, historyHandler, removeHandler, passwordCodeHandler };
