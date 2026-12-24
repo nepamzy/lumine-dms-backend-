@@ -320,8 +320,14 @@ async function confirmPaystackPayment(reference, { attempts = VERIFY_MAX_ATTEMPT
 
   if (transaction.status === "success" && amountMatches) {
     const beforeOrder = await getOrderById(payment.order_id);
-    await db.query(`UPDATE order_payments SET status = 'successful' WHERE id = $1`, [payment.id]);
+    // Paystack's own message and the buyer's return to the site often arrive
+    // together. Only the one that records the payment tells people about it.
+    const recorded = await db.query(
+      `UPDATE order_payments SET status = 'successful' WHERE id = $1 AND status <> 'successful' RETURNING id`,
+      [payment.id]
+    );
     const order = await getOrderById(payment.order_id);
+    if (recorded.rows.length === 0) return { order, paymentStatus: "successful" };
     if (beforeOrder.payment.percent < 100 && order.payment.percent >= 100) {
       await markPaidInFull(payment.order_id);
     }
