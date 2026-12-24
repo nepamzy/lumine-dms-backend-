@@ -19,33 +19,14 @@ const mapRoutes = require("./modules/map/map.routes");
 const ownerRoutes = require("./modules/owner/owner.routes");
 const { webhookHandler } = require("./modules/payments/payment.controller");
 const { errorHandler, notFound } = require("./middleware/error.middleware");
+const { allowedOrigins } = require("./config/site");
+const accountOf = require("./utils/accountOf");
 
 const app = express();
 app.set("trust proxy", 1);
 
 app.use(helmet());
 
-// Always allows the configured production/deployed frontend (CLIENT_URL)
-// plus localhost:5173 (the frontend's Vite dev server) so local dev testing
-// works against this same backend/database without needing to flip CORS
-// back and forth.
-// Also accepts the www / non-www twin of CLIENT_URL, so the site works
-// whichever address someone types.
-const clientUrl = process.env.CLIENT_URL || "http://localhost:3000";
-const allowedOrigins = ["http://localhost:5173", clientUrl];
-try {
-  const u = new URL(clientUrl);
-  const twin = u.hostname.startsWith("www.") ? u.hostname.slice(4) : `www.${u.hostname}`;
-  if (u.hostname !== "localhost") allowedOrigins.push(`${u.protocol}//${twin}${u.port ? `:${u.port}` : ""}`);
-} catch {
-  // CLIENT_URL isn't a valid URL — fall back to the plain value only.
-}
-// Extra comma-separated origins (e.g. a temporary hosting address) via EXTRA_ORIGINS.
-(process.env.EXTRA_ORIGINS || "")
-  .split(",")
-  .map((o) => o.trim())
-  .filter(Boolean)
-  .forEach((o) => allowedOrigins.push(o));
 app.use(
   cors({
     origin: (origin, callback) => {
@@ -69,21 +50,26 @@ app.post(
 app.use(express.json());
 app.use(cookieParser());
 
-// Basic rate limiting on auth routes to slow down credential-stuffing attempts
-// /refresh, /me and /logout run on every page load for a signed-in user, so
-// counting them made a shared connection (an office, a mobile carrier)
-// hit the cap and get "Too many attempts" with a correct password. Only
-// the credential-guessing endpoints count.
-const authLimiter = rateLimit({
+// Slows down password guessing. Everybody reaches us through the site's own
+// servers, which pass /api on, so one address can stand for all of Lumine's
+// people. Guesses are therefore counted per account, with a much looser cap
+// per address behind it.
+// /refresh, /me and /logout run on every page load for a signed-in user and
+// guess nothing, so they don't count.
+const notAGuess = (req) => req.path === "/refresh" || req.path === "/logout" || req.path.startsWith("/me");
+const tooMany = { success: false, message: "Too many attempts. Try again later." };
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 300, skip: notAGuess, message: tooMany });
+const accountLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 60,
-  skip: (req) => req.path === "/refresh" || req.path === "/logout" || req.path.startsWith("/me"),
-  message: { success: false, message: "Too many attempts. Try again later." },
+  max: 20,
+  skip: (req) => notAGuess(req) || !accountOf(req),
+  keyGenerator: accountOf,
+  message: tooMany,
 });
 
 app.get("/health", (req, res) => res.json({ status: "ok" }));
 
-app.use("/api/auth", authLimiter, authRoutes);
+app.use("/api/auth", authLimiter, accountLimiter, authRoutes);
 app.use("/api/products", productRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/payments", paymentRoutes);

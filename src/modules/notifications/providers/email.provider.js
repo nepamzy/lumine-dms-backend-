@@ -129,6 +129,7 @@ async function sendEmail({ to, subject, message, title, ctaLabel, ctaUrl, accent
         "Content-Type": "application/json",
         Accept: "application/json",
       },
+      timeout: 30000, // axios waits forever by default
     }
   );
 }

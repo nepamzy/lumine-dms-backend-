@@ -1,9 +1,10 @@
 const crypto = require("crypto");
 const db = require("../../config/db");
 const ApiError = require("../../utils/ApiError");
-const { getOrderById, validatePaymentAmount, markPaidInFull } = require("../orders/order.service");
+const { getOrderById, validatePaymentAmount, markPaidInFull, assertCanAccessOrderById } = require("../orders/order.service");
 const { notifyPaymentSuccess, notifyAdminPaymentReceived } = require("../notifications/notification.service");
 const { paystackClient } = require("../../config/paystack");
+const { clientUrl } = require("../../config/site");
 const ownerShare = require("../owner/owner.service");
 
 // Paystack Nigeria's standard fee schedule (local cards/bank transfer):
@@ -44,8 +45,9 @@ function generateReference() {
 // Starts a real Paystack transaction for a specific installment amount (not
 // necessarily the full order) and returns the checkout URL the buyer is
 // redirected to. Nothing counts as paid until confirmPaystackPayment
-// confirms it — this just opens the attempt.
-async function initializePaystackPayment(orderId, amount, buyer) {
+// confirms it — this just opens the attempt. `returnTo` is the address of the
+// site they're paying from, where Paystack sends them back afterwards.
+async function initializePaystackPayment(orderId, amount, buyer, returnTo = clientUrl) {
   // Temporary switch while a Paystack settlement issue is being sorted out
   // (see Oct 2026 payout delay) — stops NEW money from flowing into the
   // same Paystack account until that's resolved, without touching
@@ -136,12 +138,12 @@ async function initializePaystackPayment(orderId, amount, buyer) {
   // too ("email" must be a valid email, confirmed in production logs right
   // after deploying that fix). Using the app's own real domain instead
   // guarantees a TLD Paystack will always accept.
-  const placeholderEmailDomain = new URL(process.env.CLIENT_URL || "http://localhost:5173").hostname;
+  const placeholderEmailDomain = new URL(clientUrl).hostname;
   const initPayload = {
     email: buyer.email || `customer-${buyer.id}@${placeholderEmailDomain}`,
     amount: amountInKobo,
     reference,
-    callback_url: `${process.env.CLIENT_URL}/orders/${orderId}?paystack_ref=${reference}`,
+    callback_url: `${returnTo}/orders/${orderId}?paystack_ref=${reference}`,
     metadata: { orderId, buyerId: buyer.id },
   };
   if (subaccountCode) {
@@ -257,6 +259,14 @@ async function fetchPaystackTransaction(reference, attempts = VERIFY_MAX_ATTEMPT
     if (attempt < attempts) await sleep(VERIFY_RETRY_DELAY_MS);
   }
   return latest;
+}
+
+// Checking a payment answers with the whole order, so it's only for people who
+// may open that order.
+async function assertCanCheckPayment(reference, user) {
+  const result = await db.query("SELECT order_id FROM order_payments WHERE paystack_reference = $1", [reference]);
+  if (result.rows.length === 0) throw new ApiError(404, "Payment record not found for this reference");
+  await assertCanAccessOrderById(result.rows[0].order_id, user);
 }
 
 // Confirms a transaction directly with Paystack (used by the webhook, the
@@ -389,6 +399,7 @@ module.exports = {
   initializePaystackPayment,
   isValidWebhookSignature,
   confirmPaystackPayment,
+  assertCanCheckPayment,
   reconcilePendingPayments,
   grossUpForPaystackFee,
 };

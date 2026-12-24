@@ -1,0 +1,42 @@
+# Looks at the live site from outside: both addresses open, the products load,
+# and each address is allowed to sign people in. It changes nothing.
+# Run it by hand: Actions -> Live check -> Run workflow.
+name: Live check
+
+on:
+  workflow_dispatch:
+
+env:
+  API: https://lumine-dms-backend.onrender.com
+  SITES: https://lumine-dms-frontend-vert.vercel.app https://lumine-web-of44.onrender.com
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check both addresses
+        run: |
+          failed=0
+          # say "what" "what came back" "what should have come back"
+          say() { if [ "$2" = "$3" ]; then echo "ok      $1 ($2)"; else echo "WRONG   $1: got '$2', expected '$3'"; failed=1; fi; }
+          get() { curl --silent --show-error --location --max-time 90 --retry 2 --output "${2:-/dev/null}" --write-out '%{http_code}' "$1"; }
+          type_of() { curl --silent --location --max-time 60 --output /dev/null --write-out '%{content_type}' "$1" | cut -d';' -f1; }
+          guess='{"email":"nobody@example.invalid","password":"not-a-real-password"}'
+
+          say "server is awake" "$(get "$API/health")" 200
+          for site in $SITES; do
+            echo; echo "$site"
+            say "front page opens" "$(get "$site/" page.html)" 200
+            for part in $(grep -oE '(src|href)="/assets/[^"]+"' page.html | cut -d'"' -f2 | sort -u); do
+              say "$part" "$(get "$site$part")" 200
+            done
+            say "a page inside the site opens" "$(get "$site/shop")" 200
+            say "email picture" "$(type_of "$site/email/new-look.jpg")" image/jpeg
+            say "products through the site" "$(get "$site/api/products" products.json)" 200
+            echo "        $(jq -r '.data | length' products.json) kinds of yoghurt"
+            say "sign-in reaches the server through the site" "$(curl --silent --max-time 60 -o /dev/null -w '%{http_code}' -X POST "$site/api/auth/login" -H "Origin: $site" -H 'Content-Type: application/json' -d "$guess")" 401
+            curl --silent --max-time 60 -D head.txt -o /dev/null -X POST "$API/api/auth/login" -H "Origin: $site" -H 'Content-Type: application/json' -d "$guess"
+            say "server lets this address in" "$(grep -i '^access-control-allow-origin:' head.txt | cut -d' ' -f2 | tr -d '\r')" "$site"
+          done
+          exit $failed

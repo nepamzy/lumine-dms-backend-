@@ -1,6 +1,6 @@
 const db = require("../../config/db");
 const ApiError = require("../../utils/ApiError");
-const { reserveStockFEFO } = require("../products/product.service");
+const { reserveStockFEFO, resolveTierPrice } = require("../products/product.service");
 const { notify, notifyOrderCreated, notifyDistributorAssigned, notifyOutForDelivery, notifyPaymentSuccess, notifyAdminOrderPlaced, notifyAdminPaymentReceived, notifyPaymentReversed, notifyAdminPaymentReversed, notifyOrderCancelled, notifyOrderEdited, notifyShortfallRecorded } = require("../notifications/notification.service");
 
 function generateOrderNumber() {
@@ -33,6 +33,16 @@ const NEXT_ORDER_MIN_PERCENT = 100;
 // counts instead (half of the old half-pack values) — a half-pack order is
 // still perfectly valid, it's just 2 quarter-pack units instead of 1.
 const QUARTER_PACK_UNITS = { "35cl": 6, "50cl": 6, "1L": 3 }; // must match frontend src/utils/packSizes.js
+
+// What some bottles on an order cost, in whole naira. The price of one bottle is
+// kept to the kobo, so a ₦22,000 pack of 24 is stored as ₦916.67 and adds back
+// up to ₦22,000.08. Going through the pack price, which is always whole naira,
+// keeps those odd kobo out of the total.
+function bottlesInNaira(unitPrice, size, quantity) {
+  const packSize = (QUARTER_PACK_UNITS[size] || 1) * 4;
+  const packPrice = Math.round(Number(unitPrice) * packSize);
+  return Math.round((packPrice * quantity) / packSize);
+}
 
 // A buyer's order-level "kind" for pricing/payment-rule purposes, derived
 // from the raw role + distributor_type columns joined onto an order row
@@ -232,15 +242,10 @@ async function buildOrderItemRows(client, buyer, items, { allowUnavailableVarian
     }
 
     if (buyer.kind === "distributor") {
-      const tierResult = await client.query(
-        `SELECT price FROM price_tiers
-         WHERE variant_id = $1 AND min_qty <= $2 AND (max_qty IS NULL OR max_qty >= $2)
-         ORDER BY min_qty DESC LIMIT 1`,
-        [item.variantId, totalPacks]
-      );
-      if (tierResult.rows.length > 0) {
-        pricePerPack = Number(tierResult.rows[0].price);
-      }
+      const tiers = await client.query(`SELECT min_qty, price FROM price_tiers WHERE variant_id = $1`, [
+        item.variantId,
+      ]);
+      pricePerPack = resolveTierPrice(tiers.rows, totalPacks) ?? pricePerPack;
     }
 
     const unitPrice = pricePerPack / packSize;
@@ -693,16 +698,53 @@ async function listOrders(user, { status } = {}) {
   }));
 }
 
-function assertCanAccessOrder(order, user) {  if (user.role === "admin") return;
-  if (user.role === "customer" && order.customer_id === user.id) return;
-  // distributor ownership is checked at the route/service boundary where distributor_id is on hand
-  if (user.role === "distributor") return; // refined check happens via listOrders filter in practice
+// Who may open an order: Lumine's admins, the person it belongs to, and the
+// people who look after that person. For a sales rep that means orders they
+// placed or handle and their own customers. A distributor also sees the
+// customers of the sales reps they brought in, and those reps' own orders,
+// the same people their dashboard lists.
+async function assertCanAccessOrder(order, user) {
+  if (user.role === "admin") return;
+  if (order.customer_id === user.id) return;
+  if (user.role === "distributor") {
+    if (order.placed_by_user_id === user.id) return;
+    const result = await db.query(
+      `SELECT 1
+       FROM distributors me
+       LEFT JOIN customer_profiles cp ON cp.user_id = $2
+       LEFT JOIN distributors rep ON rep.id = cp.assigned_distributor_id
+       LEFT JOIN distributors buyer ON buyer.user_id = $2
+       WHERE me.user_id = $1
+         AND (me.id = $3
+           OR me.id = $4
+           OR cp.assigned_distributor_id = me.id
+           OR cp.registered_by_distributor_id = me.id
+           OR rep.registered_by_distributor_id = me.id
+           OR buyer.registered_by_distributor_id = me.id)
+       LIMIT 1`,
+      [user.id, order.customer_id, order.distributor_id, order.registered_under_distributor_id]
+    );
+    if (result.rows.length > 0) return;
+  }
   throw new ApiError(403, "You don't have access to this order");
 }
 
+// Same check for callers that only have the order's id. Answers "not found"
+// for an order that isn't there, like getOrderById.
+async function assertCanAccessOrderById(orderId, user) {
+  const result = await db.query(
+    `SELECT customer_id, placed_by_user_id, distributor_id, registered_under_distributor_id
+     FROM orders WHERE id = $1 AND deleted_at IS NULL`,
+    [orderId]
+  );
+  if (result.rows.length === 0) throw new ApiError(404, "Order not found");
+  await assertCanAccessOrder(result.rows[0], user);
+}
+
+// Admin only: it can move an order to any next status, "cancelled" included.
 async function updateStatus(orderId, newStatus, actingUser) {
+  if (actingUser.role !== "admin") throw new ApiError(403, "Only admin can change an order's status");
   const order = await getOrderById(orderId);
-  assertCanAccessOrder(order, actingUser);
 
   const allowedNext = VALID_TRANSITIONS[order.status] || [];
   if (!allowedNext.includes(newStatus)) {
@@ -724,10 +766,16 @@ async function updateStatus(orderId, newStatus, actingUser) {
   return result.rows[0];
 }
 
-// Releases reserved stock back to its batches — used when an order is cancelled before payment
+// Releases reserved stock back to its batches — used when an order is cancelled before payment.
+// Only the customer whose order it is, or an admin, can cancel. Sales reps and
+// distributors can't cancel anything, not even an order of their own (the
+// owner's rule): they ask Lumine to do it.
 async function cancelOrder(orderId, actingUser) {
+  if (!["customer", "admin"].includes(actingUser.role)) {
+    throw new ApiError(403, "Sales reps and distributors can't cancel an order. Please ask Lumine to cancel it.");
+  }
   const order = await getOrderById(orderId);
-  assertCanAccessOrder(order, actingUser);
+  await assertCanAccessOrder(order, actingUser);
 
   if (!["pending", "paid"].includes(order.status)) {
     throw new ApiError(400, `Order in status "${order.status}" can no longer be cancelled`);
@@ -897,7 +945,9 @@ async function recordOrderShortfall(orderId, shortfallItems, actingUser, note) {
       }
 
       const itemRows = await client.query(
-        `SELECT id, product_id, quantity, unit_price FROM order_items WHERE order_id = $1 AND variant_id = $2 ORDER BY quantity DESC`,
+        `SELECT oi.id, oi.product_id, oi.quantity, oi.unit_price, v.size
+         FROM order_items oi JOIN product_variants v ON v.id = oi.variant_id
+         WHERE oi.order_id = $1 AND oi.variant_id = $2 ORDER BY oi.quantity DESC`,
         [orderId, variantId]
       );
       const onOrder = itemRows.rows.reduce((sum, r) => sum + r.quantity, 0);
@@ -922,7 +972,7 @@ async function recordOrderShortfall(orderId, shortfallItems, actingUser, note) {
         remaining -= take;
       }
 
-      const amount = quantity * unitPrice;
+      const amount = bottlesInNaira(unitPrice, itemRows.rows[0].size, quantity);
       totalShortfallAmount += amount;
       await client.query(
         `INSERT INTO order_shortfalls (order_id, product_id, variant_id, quantity, unit_price, amount, note, recorded_by)
@@ -931,7 +981,7 @@ async function recordOrderShortfall(orderId, shortfallItems, actingUser, note) {
       );
     }
 
-    const newTotal = Number(order.total_amount) - totalShortfallAmount;
+    const newTotal = Math.max(0, Number(order.total_amount) - totalShortfallAmount);
     await client.query(`UPDATE orders SET total_amount = $1, updated_at = now() WHERE id = $2`, [newTotal, orderId]);
 
     await client.query("COMMIT");
@@ -1399,6 +1449,8 @@ async function runMonthlyTargetSweep() {
 module.exports = {
   createOrder,
   getOrderById,
+  assertCanAccessOrder,
+  assertCanAccessOrderById,
   listOrders,
   updateStatus,
   cancelOrder,
@@ -1416,5 +1468,6 @@ module.exports = {
   confirmReceived,
   listExpiringOrders,
   validatePaymentAmount,
+  bottlesInNaira,
   VALID_TRANSITIONS,
 };

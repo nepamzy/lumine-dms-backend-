@@ -355,14 +355,94 @@ async function setVariantAvailability(productId, variantId, isAvailable) {
   return result.rows[0];
 }
 
-// Given a variant and desired quantity, finds the matching price tier
-function resolveTierPrice(tiers, quantity) {
+// The price step an order has reached: the highest one whose minimum it meets,
+// or null below the first. The steps are written as ranges (5 to 10½ packs, 11
+// to 30½) but orders move in quarter packs, so 10¾ falls between two of them
+// and stays on the lower one.
+function resolveTierPrice(tiers, packs) {
+  let reached = null;
   for (const tier of tiers) {
-    if (quantity >= tier.min_qty && (tier.max_qty === null || quantity <= tier.max_qty)) {
-      return tier.price;
-    }
+    const min = Number(tier.min_qty);
+    if (packs >= min && (!reached || min > reached.min)) reached = { min, price: Number(tier.price) };
   }
-  return null;
+  return reached ? reached.price : null;
+}
+
+// Prices are whole naira. The limits only catch slips, like a missing or an
+// extra zero.
+function wholeNaira(value, what) {
+  const price = Number(value);
+  if (!Number.isInteger(price) || price < 1000 || price > 1000000) {
+    throw new ApiError(400, `${what} must be a whole number between ₦1,000 and ₦1,000,000`);
+  }
+  return price;
+}
+
+// Admin sets what a pack costs: the normal price for each size, and what
+// distributors pay on each step. The steps themselves (5, 11, 31, 76 and 151
+// packs) don't change here. Orders already placed keep the price they were
+// made at. Every change is written to audit_logs with the old prices.
+async function setPrices(productId, sizes, actingUser) {
+  if (!Array.isArray(sizes) || sizes.length === 0) throw new ApiError(400, "Send at least one size to change");
+
+  const client = await db.pool.connect();
+  try {
+    await client.query("BEGIN");
+    const variants = await client.query(
+      `SELECT id, size, pack_price FROM product_variants WHERE product_id = $1 FOR UPDATE`,
+      [productId]
+    );
+    const changes = [];
+
+    for (const { variantId, packPrice, steps = [] } of sizes) {
+      const variant = variants.rows.find((v) => v.id === variantId);
+      if (!variant) throw new ApiError(404, "Size not found for this product");
+      const normal = wholeNaira(packPrice, `The ${variant.size} price`);
+      const tiers = await client.query(
+        `SELECT id, min_qty, price FROM price_tiers WHERE variant_id = $1 ORDER BY min_qty ASC`,
+        [variantId]
+      );
+
+      let ceiling = normal;
+      let above = "the normal price";
+      const next = [];
+      for (const tier of tiers.rows) {
+        const min = Number(tier.min_qty);
+        const sent = steps.find((s) => Number(s.minQty) === min);
+        const price = sent ? wholeNaira(sent.price, `The ${variant.size} price from ${min} packs`) : Number(tier.price);
+        if (price > ceiling) {
+          throw new ApiError(400, `The ${variant.size} price from ${min} packs can't be higher than ${above} (₦${ceiling.toLocaleString("en-NG")})`);
+        }
+        ceiling = price;
+        above = `the price from ${min} packs`;
+        next.push({ id: tier.id, min, was: Number(tier.price), price });
+      }
+
+      if (Number(variant.pack_price) !== normal) {
+        await client.query(`UPDATE product_variants SET pack_price = $1 WHERE id = $2`, [normal, variantId]);
+        changes.push({ size: variant.size, what: "normal price", was: Number(variant.pack_price), now: normal });
+      }
+      for (const step of next) {
+        if (step.price === step.was) continue;
+        await client.query(`UPDATE price_tiers SET price = $1 WHERE id = $2`, [step.price, step.id]);
+        changes.push({ size: variant.size, what: `from ${step.min} packs`, was: step.was, now: step.price });
+      }
+    }
+
+    if (changes.length > 0) {
+      await client.query(
+        `INSERT INTO audit_logs (user_id, action, entity, entity_id, metadata) VALUES ($1, 'prices_changed', 'product', $2, $3)`,
+        [actingUser.id, productId, JSON.stringify({ changes })]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+  return getVariantsWithTiers(productId);
 }
 
 module.exports = {
@@ -379,6 +459,7 @@ module.exports = {
   getVariantsWithTiers,
   createVariant,
   setVariantAvailability,
+  setPrices,
   resolveTierPrice,
   runDailyBatchCreation,
 };

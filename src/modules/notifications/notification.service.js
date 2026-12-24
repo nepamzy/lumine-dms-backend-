@@ -5,7 +5,7 @@ const { sendPushToUser, VAPID_PUBLIC_KEY } = require("./providers/push.provider"
 
 // Used to build clickable links in email/push payloads — same origin the
 // CORS config in app.js already trusts as the deployed frontend.
-const APP_URL = process.env.CLIENT_URL || "http://localhost:5173";
+const { linkUrl: APP_URL } = require("../../config/site");
 
 // Records the notification first (so we always have a log, even if sending
 // fails), then attempts delivery over every channel that makes sense: the

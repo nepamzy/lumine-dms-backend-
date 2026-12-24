@@ -28,11 +28,7 @@ const listHandler = asyncHandler(async (req, res) => {
 
 const getOneHandler = asyncHandler(async (req, res) => {
   const order = await orderService.getOrderById(req.params.id);
-  // ownership is enforced for mutations; reads are scoped via listOrders in the UI,
-  // but double-check here for direct-link access
-  if (req.user.role === "customer" && order.customer_id !== req.user.id) {
-    throw new ApiError(403, "You don't have access to this order");
-  }
+  await orderService.assertCanAccessOrder(order, req.user);
   res.json({ success: true, data: order });
 });
 
