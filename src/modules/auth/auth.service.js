@@ -242,6 +242,28 @@ async function register({ fullName, email, phone, password, role, state, latitud
   }
 }
 
+// Who may be signed in, for both ways in: the sign-in form, and choosing a new
+// password with a code.
+function assertMaySignIn(user) {
+  // Customers a sales rep registered directly (no-Android-phone provision)
+  // are contact records only — they never get a real functioning account.
+  // The sales rep places and pays for their own orders on these
+  // customers' behalf entirely outside the login system.
+  if (user.registered_by_distributor_id) {
+    throw new ApiError(
+      403,
+      "This account was registered by a sales rep and doesn't have its own login — orders for it are placed by that sales rep."
+    );
+  }
+
+  if (user.status === "suspended") {
+    throw new ApiError(403, "This account has been suspended. Contact support.");
+  }
+  if (user.status === "pending") {
+    throw new ApiError(403, "Your account is pending approval.");
+  }
+}
+
 // `email` here is really "whatever identifier the login form was given" —
 // matched against either column. Customer email is optional at signup (see
 // migration 024), so phone has to work as a login identifier too, or a
@@ -272,23 +294,7 @@ async function login({ email, password }) {
     throw new ApiError(401, "Incorrect email/phone or password");
   }
 
-  // Customers a sales rep registered directly (no-Android-phone provision)
-  // are contact records only — they never get a real functioning account.
-  // The sales rep places and pays for their own orders on these
-  // customers' behalf entirely outside the login system.
-  if (user.registered_by_distributor_id) {
-    throw new ApiError(
-      403,
-      "This account was registered by a sales rep and doesn't have its own login — orders for it are placed by that sales rep."
-    );
-  }
-
-  if (user.status === "suspended") {
-    throw new ApiError(403, "This account has been suspended. Contact support.");
-  }
-  if (user.status === "pending") {
-    throw new ApiError(403, "Your account is pending approval.");
-  }
+  assertMaySignIn(user);
 
   // Older hashes were made at cost 12, which is slow on the small free
   // server. Quietly re-save at cost 10 (still a sound setting) so later
@@ -324,8 +330,12 @@ async function refresh(refreshToken) {
     throw new ApiError(401, "Invalid or expired refresh token");
   }
 
+  // Somebody who has been removed or suspended is signed out here, within
+  // minutes, instead of when their session runs out days later.
   const sessionResult = await db.query(
-    "SELECT * FROM sessions WHERE refresh_token = $1 AND user_id = $2",
+    `SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.refresh_token = $1 AND s.user_id = $2
+       AND u.deleted_at IS NULL AND u.status <> 'suspended'`,
     [refreshToken, decoded.id]
   );
   if (sessionResult.rows.length === 0) {
@@ -567,9 +577,16 @@ async function resetPassword(resetToken, newPassword) {
     throw new ApiError(401, "This reset session has expired. Start the forgot-password process again.");
   }
 
-  const result = await db.query("SELECT * FROM users WHERE id = $1 AND deleted_at IS NULL", [decoded.id]);
+  const result = await db.query(
+    `SELECT u.*, cp.registered_by_distributor_id
+     FROM users u
+     LEFT JOIN customer_profiles cp ON cp.user_id = u.id
+     WHERE u.id = $1 AND u.deleted_at IS NULL`,
+    [decoded.id]
+  );
   const user = result.rows[0];
   if (!user) throw new ApiError(404, "User not found");
+  assertMaySignIn(user);
 
   // The JWT signature only proves we issued this token, not that it hasn't
   // already been redeemed — reset_session_id is the actual single-use check,

@@ -1,0 +1,52 @@
+# Emails people that Lumine has a new look, one group at a time.
+# Run it by hand: Actions -> Announcement -> Run workflow.
+#   preview : counts who is still waiting for the email, sends nothing
+#   send    : emails one group (needs confirm = SEND_IT)
+# Nobody gets it twice, and this log only ever shows counts.
+name: Announcement
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "preview | send"
+        required: true
+        default: preview
+        type: choice
+        options: [preview, send]
+      to:
+        description: "Only for send: which group"
+        required: true
+        default: admin
+        type: choice
+        options: [admin, distributor, sales_rep, customer]
+      confirm:
+        description: "Only for send: type SEND_IT"
+        required: false
+        type: string
+
+concurrency:
+  group: announcement
+  cancel-in-progress: false
+
+env:
+  BASE_URL: https://lumine-dms-backend.onrender.com
+
+jobs:
+  announcement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ask the server
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          MODE: ${{ inputs.mode }}
+          TO: ${{ inputs.to }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -o pipefail
+          body=$(jq -n --arg mode "$MODE" --arg to "$TO" --arg confirm "$CONFIRM" '{mode:$mode, to:$to, confirm:$confirm}')
+          curl --fail-with-body --show-error --silent --max-time 300 \
+            -X POST "$BASE_URL/api/notifications/announcement" \
+            -H "X-Cron-Secret: $CRON_SECRET" -H "Content-Type: application/json" \
+            -d "$body" | jq .

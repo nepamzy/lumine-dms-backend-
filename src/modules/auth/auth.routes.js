@@ -2,6 +2,7 @@ const express = require("express");
 const rateLimit = require("express-rate-limit");
 const router = express.Router();
 const { authenticate, authorize } = require("../../middleware/auth.middleware");
+const accountOf = require("../../utils/accountOf");
 const {
   registerHandler,
   loginHandler,
@@ -17,13 +18,15 @@ const {
   resetPasswordHandler,
 } = require("./auth.controller");
 
-// Tighter than the general authLimiter this router is already mounted
-// behind (app.js) — each request here sends a real email/SMS, so it needs
-// its own, smaller cap to keep someone from running up the Brevo/Termii
-// bill by spamming a single address.
+// Tighter than the limits this router is already mounted behind (app.js) —
+// each request here sends a real email/SMS, so it needs its own, smaller cap
+// to keep someone from running up the Brevo/Termii bill by spamming a single
+// address. Counted per account, so five people who forgot their password
+// don't use up everybody else's turn.
 const forgotPasswordLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
+  keyGenerator: (req) => accountOf(req) || req.ip,
   message: { success: false, message: "Too many requests. Try again later." },
 });
 

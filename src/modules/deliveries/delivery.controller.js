@@ -1,6 +1,7 @@
 const asyncHandler = require("../../utils/asyncHandler");
 const ApiError = require("../../utils/ApiError");
 const deliveryService = require("./delivery.service");
+const { assertCanAccessOrderById } = require("../orders/order.service");
 
 const createHandler = asyncHandler(async (req, res) => {
   const { orderId } = req.body;
@@ -10,6 +11,7 @@ const createHandler = asyncHandler(async (req, res) => {
 });
 
 const getOneHandler = asyncHandler(async (req, res) => {
+  await assertCanAccessOrderById(req.params.orderId, req.user);
   const delivery = await deliveryService.getDeliveryByOrderId(req.params.orderId);
   res.json({ success: true, data: delivery });
 });

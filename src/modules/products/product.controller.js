@@ -66,6 +66,12 @@ const createVariantHandler = asyncHandler(async (req, res) => {
   const variant = await productService.createVariant(req.params.id, { size, sku, imageUrl, tiers });
   res.status(201).json({ success: true, data: variant });
 });
+
+const setPricesHandler = asyncHandler(async (req, res) => {
+  const variants = await productService.setPrices(req.params.id, req.body?.sizes, req.user);
+  res.json({ success: true, data: variants });
+});
+
 const setVariantAvailabilityHandler = asyncHandler(async (req, res) => {
   const variant = await productService.setVariantAvailability(
     req.params.id,
@@ -92,5 +98,6 @@ module.exports = {
   getVariantsHandler,
   createVariantHandler,
   setVariantAvailabilityHandler,
+  setPricesHandler,
   runDailyBatchHandler,
 };

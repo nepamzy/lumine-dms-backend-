@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const { authenticate, authorize, authenticateAdminOrCron } = require("../../middleware/auth.middleware");
-const { runWelcomeBroadcast } = require("./broadcast");
+const { runAnnouncement } = require("./announcement");
 const asyncHandler = require("../../utils/asyncHandler");
 const notificationService = require("./notification.service");
 
@@ -80,14 +80,14 @@ router.get(
   })
 );
 
-// One-off personalised "sorry for the break, welcome to Lumine 2.0" email.
-// Admin session or the scheduler's X-Cron-Secret. Preview/test/send modes —
-// see broadcast.js. Nothing is sent unless mode is test or send.
+// The "Lumine has a new look" email, one group of people at a time. Admin
+// session or the scheduler's X-Cron-Secret. Nothing is sent unless mode is
+// send: see announcement.js.
 router.post(
-  "/broadcast/welcome-v2",
+  "/announcement",
   authenticateAdminOrCron,
   asyncHandler(async (req, res) => {
-    const result = await runWelcomeBroadcast(req.body || {});
+    const result = await runAnnouncement(req.body || {});
     res.json({ success: true, data: result });
   })
 );

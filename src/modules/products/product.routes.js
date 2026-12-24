@@ -14,6 +14,7 @@ const {
   getVariantsHandler,
   createVariantHandler,
   setVariantAvailabilityHandler,
+  setPricesHandler,
   runDailyBatchHandler,
 } = require("./product.controller");
 
@@ -24,6 +25,7 @@ router.get("/:id", getOneHandler);
 router.get("/:id/variants", getVariantsHandler);
 router.post("/:id/variants", authenticate, authorize("admin"), createVariantHandler);
 router.patch("/:id/variants/:variantId", authenticate, authorize("admin"), setVariantAvailabilityHandler);
+router.put("/:id/prices", authenticate, authorize("admin"), setPricesHandler);
 
 // Admin-only catalog management
 router.post("/", authenticate, authorize("admin"), createHandler);
