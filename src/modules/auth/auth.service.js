@@ -10,6 +10,7 @@ const {
   verifyPasswordResetToken,
 } = require("../../utils/jwt");
 const { generateUniqueReferralCode } = require("../../utils/referralCode");
+const { phoneKey, phoneKeyOf } = require("../../utils/phone");
 const notificationService = require("../notifications/notification.service");
 
 // Finds the best distributor to auto-assign a new customer to, when they
@@ -98,12 +99,16 @@ async function register({ fullName, email, phone, password, role, state, latitud
     throw new ApiError(400, "Address is required to sign up as a sales rep or distributor");
   }
 
-  const existing = await db.query(
-    "SELECT id FROM users WHERE email = $1 AND deleted_at IS NULL",
-    [email || null]
-  );
-  if (existing.rows.length > 0) {
+  const isTaken = async (what, value) => {
+    const { rows } = await db.query(`SELECT 1 FROM users WHERE ${what} = $1 AND deleted_at IS NULL`, [value]);
+    return rows.length > 0;
+  };
+  email = String(email || "").trim().toLowerCase() || null;
+  if (email && (await isTaken("lower(email)", email))) {
     throw new ApiError(409, "Cannot sign up with this email — an account with it already exists.");
+  }
+  if (await isTaken(phoneKeyOf("phone"), phoneKey(phone))) {
+    throw new ApiError(409, "That phone number already has an account.");
   }
 
   const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
@@ -118,7 +123,7 @@ async function register({ fullName, email, phone, password, role, state, latitud
        RETURNING id, full_name, email, phone, role, state, local_government, status, created_at`,
       [
         fullName,
-        email || null,
+        email,
         phone,
         passwordHash,
         role,
@@ -264,33 +269,46 @@ function assertMaySignIn(user) {
   }
 }
 
-// `email` here is really "whatever identifier the login form was given" —
-// matched against either column. Customer email is optional at signup (see
-// migration 024), so phone has to work as a login identifier too, or a
-// customer who registered without an email would have no way back in.
-// Phone is always required + unique among active accounts, so this is safe.
-async function login({ email, password }) {
+// The accounts somebody can mean by what they typed: their email address, or
+// their phone number however they write it now and however they wrote it when
+// they signed up. Customer email is optional at signup (see migration 024), so
+// for some people the number is the only way in.
+// A number typed exactly as it was saved comes first.
+async function accountsFor(typed) {
+  const id = String(typed).trim();
+  const phone = id.includes("@") ? "" : phoneKey(id);
   const result = await db.query(
     `SELECT u.*, cp.registered_by_distributor_id
      FROM users u
      LEFT JOIN customer_profiles cp ON cp.user_id = u.id
-     WHERE (u.email = $1 OR u.phone = $1) AND u.deleted_at IS NULL`,
-    [email]
+     WHERE u.deleted_at IS NULL
+       AND (lower(u.email) = $1 OR ($2 <> '' AND ${phoneKeyOf("u.phone")} = $2))
+     ORDER BY u.phone = $3 DESC, u.created_at`,
+    [id.toLowerCase(), phone, id]
   );
-  const user = result.rows[0];
+  return result.rows;
+}
+
+async function login({ email, password }) {
+  let accounts = await accountsFor(email);
 
   // In upgrade mode anyone who isn't an admin gets the friendly notice
   // instead of a misleading "incorrect password".
-  if (ADMIN_ONLY_MODE && (!user || user.role !== "admin")) {
-    throw new ApiError(503, UPGRADE_MESSAGE);
+  if (ADMIN_ONLY_MODE) {
+    accounts = accounts.filter((account) => account.role === "admin");
+    if (accounts.length === 0) throw new ApiError(503, UPGRADE_MESSAGE);
   }
 
+  // Older accounts can share a number written in two ways. The password says
+  // which of them this is.
+  let user;
+  for (const account of accounts) {
+    if (await bcrypt.compare(password, account.password_hash)) {
+      user = account;
+      break;
+    }
+  }
   if (!user) {
-    throw new ApiError(401, "Incorrect email/phone or password");
-  }
-
-  const passwordMatches = await bcrypt.compare(password, user.password_hash);
-  if (!passwordMatches) {
     throw new ApiError(401, "Incorrect email/phone or password");
   }
 
@@ -477,18 +495,13 @@ function generateOtp() {
 
 // Deliberately silent about whether the identifier has an account — the
 // response is identical either way, so this never doubles as an
-// email/phone-enumeration probe. `email` here can be either — matched
-// against both columns, same as login() — since a customer's email is
-// optional and phone is always present, they need to be able to reset a
-// forgotten password using just their phone.
+// email/phone-enumeration probe. `email` here can be either, same as login():
+// a customer's email is optional and phone is always present, so they need to
+// be able to reset a forgotten password using just their phone.
 async function forgotPassword(email) {
   if (!email) throw new ApiError(400, "Email or phone is required");
 
-  const result = await db.query(
-    "SELECT id, email, phone FROM users WHERE (email = $1 OR phone = $1) AND deleted_at IS NULL",
-    [email]
-  );
-  const user = result.rows[0];
+  const [user] = await accountsFor(email);
   if (!user) return;
 
   const code = generateOtp();
@@ -525,11 +538,7 @@ async function forgotPassword(email) {
 async function verifyResetOtp(email, code) {
   if (!email || !code) throw new ApiError(400, "Email/phone and code are required");
 
-  const result = await db.query(
-    "SELECT id, reset_otp_hash, reset_otp_expires_at, reset_otp_attempts FROM users WHERE (email = $1 OR phone = $1) AND deleted_at IS NULL",
-    [email]
-  );
-  const user = result.rows[0];
+  const [user] = await accountsFor(email);
   if (!user || !user.reset_otp_hash) {
     throw new ApiError(400, "Invalid or expired code");
   }

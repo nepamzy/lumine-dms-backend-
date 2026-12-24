@@ -272,6 +272,11 @@ async function approveDistributor(distributorId, territoryId) {
   try {
     await client.query("BEGIN");
 
+    // The lock makes a second tap on Approve wait for the first. It then finds
+    // them approved already and doesn't send the good news again.
+    const before = await client.query("SELECT approval_status FROM distributors WHERE id = $1 FOR UPDATE", [distributorId]);
+    if (before.rows.length === 0) throw new ApiError(404, "Distributor not found");
+
     // COALESCE(approved_at, now()) rather than a bare overwrite — approving
     // twice (or re-approving after a suspend) shouldn't reset a sales rep's
     // Target Overview cycle anchor to a new date.
@@ -281,7 +286,6 @@ async function approveDistributor(distributorId, territoryId) {
        WHERE id = $2 RETURNING *`,
       [territoryId || null, distributorId]
     );
-    if (distResult.rows.length === 0) throw new ApiError(404, "Distributor not found");
 
     await client.query(
       `UPDATE users SET status = 'active' WHERE id = $1`,
@@ -290,7 +294,9 @@ async function approveDistributor(distributorId, territoryId) {
 
     await client.query("COMMIT");
 
-    notifyDistributorApproved(distResult.rows[0].user_id, distResult.rows[0].distributor_type).catch(() => {});
+    if (before.rows[0].approval_status !== "approved") {
+      notifyDistributorApproved(distResult.rows[0].user_id, distResult.rows[0].distributor_type).catch(() => {});
+    }
 
     return distResult.rows[0];
   } catch (err) {
@@ -300,12 +306,18 @@ async function approveDistributor(distributorId, territoryId) {
     client.release();
   }
 }
+
 async function rejectDistributor(distributorId) {
   const result = await db.query(
-    `UPDATE distributors SET approval_status = 'rejected' WHERE id = $1 RETURNING *`,
+    `UPDATE distributors SET approval_status = 'rejected' WHERE id = $1 AND approval_status <> 'rejected' RETURNING *`,
     [distributorId]
   );
-  if (result.rows.length === 0) throw new ApiError(404, "Distributor not found");
+  if (result.rows.length === 0) {
+    // A second tap: they've been turned down, and told, already.
+    const already = await db.query("SELECT * FROM distributors WHERE id = $1", [distributorId]);
+    if (already.rows.length === 0) throw new ApiError(404, "Distributor not found");
+    return already.rows[0];
+  }
   notifyDistributorRejected(result.rows[0].user_id, result.rows[0].distributor_type).catch(() => {});
   return result.rows[0];
 }
