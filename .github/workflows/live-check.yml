@@ -1,5 +1,6 @@
 # Looks at the live site from outside: both addresses open, the products load,
-# and each address is allowed to sign people in. It changes nothing.
+# and each address is allowed to sign people in. Then it shops in a real browser
+# and keeps pictures of what it saw. It changes nothing and never places an order.
 # Run it by hand: Actions -> Live check -> Run workflow.
 name: Live check
 
@@ -40,3 +41,22 @@ jobs:
             say "server lets this address in" "$(grep -i '^access-control-allow-origin:' head.txt | cut -d' ' -f2 | tr -d '\r')" "$site"
           done
           exit $failed
+
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get what drives the browser (Chrome is already on this machine)
+        run: npm install --no-save --no-audit --no-fund playwright@1.56.1
+      - name: Shop on both addresses, on a phone and a computer
+        env:
+          BROWSER_CHANNEL: chrome
+        run: node .github/scripts/live-look.js $SITES
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-look
+          path: live-look
+          retention-days: 7
