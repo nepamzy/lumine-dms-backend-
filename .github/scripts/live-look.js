@@ -1,6 +1,7 @@
 // Opens each address in a real browser, on a phone and on a computer, and does
 // what a shopper does: look at the fridge, tap a bottle, fill a cart, and try
-// to sign in with an account that doesn't exist. It never places an order.
+// to sign in and open a password link for an account that doesn't exist. It never
+// places an order.
 // Pictures go in live-look/. Used by the "Live check" workflow.
 //   node live-look.js https://address-one https://address-two
 const fs = require("fs");
@@ -10,13 +11,8 @@ const SCREENS = {
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
   computer: { viewport: { width: 1366, height: 800 } },
 };
-let failed = false;
-const say = (what, pass, note = "") => {
-  if (!pass) failed = true;
-  console.log(`${pass ? "ok     " : "WRONG  "} ${what}${note ? ` (${note})` : ""}`);
-};
 
-async function visit(browser, site, screen) {
+async function visit(browser, site, screen, say) {
   const context = await browser.newContext(SCREENS[screen]);
   const page = await context.newPage();
   const errors = [];
@@ -57,6 +53,20 @@ async function visit(browser, site, screen) {
   await picture("sign-in");
   errors.splice(before, errors.length, ...errors.slice(before).filter((e) => !/status of 401/.test(e))); // the refusal we asked for
 
+  // The link an admin sends on WhatsApp to somebody who has no email.
+  const toGoogle = [];
+  page.on("request", (r) => /google/.test(new URL(r.url()).hostname) && toGoogle.push(`${r.url()} ${r.postData() || ""}`));
+  const counted = page.waitForRequest(/\/g\/collect/, { timeout: 8000 }).catch(() => {});
+  const refusals = errors.length;
+  await page.goto(`${site}/verify-reset-code#to=08000000000&code=482913`);
+  const refused = page.getByText("This code doesn't work any more");
+  await refused.waitFor({ timeout: 60000 }).catch(() => {});
+  say("a password link opens and gets an answer from the server", await refused.isVisible());
+  await counted;
+  say("the number and code stay out of the address and away from Google", !/#|482913/.test(page.url()) && !toGoogle.some((sent) => /08000000000|482913/.test(sent)), `${toGoogle.length} requests to Google`);
+  await picture("password-link");
+  errors.splice(refusals, errors.length, ...errors.slice(refusals).filter((e) => !/status of 400/.test(e))); // the refusal we asked for
+
   const sideways = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   say("nothing runs off the screen", sideways <= 0, sideways > 0 ? `${sideways}px` : "");
   const real = [...new Set(errors)].filter((e) => !/status of 401/.test(e));
@@ -67,12 +77,19 @@ async function visit(browser, site, screen) {
 (async () => {
   fs.mkdirSync("live-look", { recursive: true });
   const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || undefined });
-  for (const site of process.argv.slice(2)) {
+  let failed = false;
+  // The addresses are visited side by side, so each visit is written out when it ends.
+  await Promise.all(process.argv.slice(2).map(async (site) => {
     for (const screen of Object.keys(SCREENS)) {
-      console.log(`\n${site} on a ${screen}`);
-      await visit(browser, site, screen).catch((e) => say("the visit finished", false, e.message.split("\n")[0]));
+      const lines = [`\n${site} on a ${screen}`];
+      const say = (what, pass, note = "") => {
+        if (!pass) failed = true;
+        lines.push(`${pass ? "ok     " : "WRONG  "} ${what}${note ? ` (${note})` : ""}`);
+      };
+      await visit(browser, site, screen, say).catch((e) => say("the visit finished", false, e.message.split("\n")[0]));
+      console.log(lines.join("\n"));
     }
-  }
+  }));
   await browser.close();
   process.exit(failed ? 1 : 0);
 })();
