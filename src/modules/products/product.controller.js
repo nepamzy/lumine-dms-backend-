@@ -58,6 +58,10 @@ const expiringHandler = asyncHandler(async (req, res) => {
 
 const getVariantsHandler = asyncHandler(async (req, res) => {
   const variants = await productService.getVariantsWithTiers(req.params.id);
+  // Distributor price steps are only for admin and approved distributors.
+  if (!(await productService.maySeeDistributorPrices(req.user))) {
+    for (const variant of variants) variant.priceTiers = [];
+  }
   res.json({ success: true, data: variants });
 });
 
