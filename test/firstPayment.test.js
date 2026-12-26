@@ -5,9 +5,10 @@ const { validatePaymentAmount } = require("../src/modules/orders/order.service")
 
 const order = (buyerKind, totalPaid = 0) => ({ buyerKind, customer_id: "buyer-1", total_amount: "100000", payment: { totalPaid } });
 
-test("a distributor can make a first payment of any amount", async () => {
-  await validatePaymentAmount(order("distributor"), 500);
-  await validatePaymentAmount(order("distributor"), 100000);
+test("a distributor's first payment has to be at least 40%", async () => {
+  await assert.rejects(validatePaymentAmount(order("distributor"), 39999), { statusCode: 400 });
+  await validatePaymentAmount(order("distributor"), 40000);
+  await validatePaymentAmount(order("distributor", 40000), 500);
 });
 
 test("a distributor still can't pay nothing or more than is owed", async () => {
