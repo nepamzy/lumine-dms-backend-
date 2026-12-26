@@ -13,16 +13,7 @@ const PRODUCTION_DELAY_HOURS = 48;
 // First-installment floors — only the FIRST successful payment on an order
 // needs to clear this; once it has, later top-ups can be any amount.
 const CUSTOMER_FIRST_PAYMENT_MIN_PERCENT = 60;
-// Distributor first-payment floor is graduated, not a flat constant — see
-// getDistributorFirstPaymentMinPercent below. Anyone whose distributor
-// account already existed before this update shipped is "old" and gets the
-// relaxed 65% floor immediately; anyone joining after it starts at the
-// stricter 85% and graduates down to 65% once they've completed 10 batches
-// of purchase (their own orders) on the platform.
-const NEW_DISTRIBUTOR_CUTOFF = new Date("2026-09-28T00:00:00Z");
-const NEW_DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT = 85;
-const OLD_DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT = 65;
-const NEW_DISTRIBUTOR_GRADUATION_ORDER_COUNT = 10;
+// Distributors have no first-payment floor: they may start with any amount.
 // Every buyer type — customer, distributor, or sales rep buying for
 // themselves — must reach 100% paid on every existing order before placing
 // another. Distributors previously got an 85% carve-out here, which is
@@ -456,26 +447,6 @@ async function getPaymentSummary(orderId, totalAmount) {
 // Shared validation for any payment attempt — used both by the (legacy)
 // manual logPayment and the real Paystack initialize flow. Throws if the
 // amount isn't allowed; returns nothing if it's fine.
-// Graduated first-payment floor for a distributor buyer — see the constants
-// above for the policy. order.customer_id is the distributor's own user id
-// when this is their own order (buyerKind === "distributor").
-async function getDistributorFirstPaymentMinPercent(order) {
-  const distResult = await db.query(`SELECT created_at FROM distributors WHERE user_id = $1`, [order.customer_id]);
-  const dist = distResult.rows[0];
-  if (!dist || new Date(dist.created_at) < NEW_DISTRIBUTOR_CUTOFF) {
-    return OLD_DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT;
-  }
-
-  const countResult = await db.query(
-    `SELECT COUNT(*) FROM orders WHERE customer_id = $1 AND id != $2 AND status != 'cancelled' AND deleted_at IS NULL`,
-    [order.customer_id, order.id]
-  );
-  const batchesPurchased = Number(countResult.rows[0].count);
-  return batchesPurchased >= NEW_DISTRIBUTOR_GRADUATION_ORDER_COUNT
-    ? OLD_DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT
-    : NEW_DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT;
-}
-
 // Per-account exceptions to the "sales reps pay their own order 100% upfront"
 // rule: user id -> minimum first-payment percent. Christiana (Okoli
 // Christiana Uzoamaka) may pay in two parts, first payment at least 80%.
@@ -516,22 +487,16 @@ async function validatePaymentAmount(order, amount) {
     );
   }
 
-  // Customers and distributors can both pay in installments, but the FIRST
-  // successful payment on the order must clear a minimum floor (60% for a
-  // customer, graduated 65-85% for a distributor — see
-  // getDistributorFirstPaymentMinPercent) — once that's in, later top-ups
-  // can be any amount at all, no floor applies to them.
+  // Customers and distributors can both pay in installments. Only a customer's
+  // FIRST successful payment on an order has a floor (60%); once that's in,
+  // later top-ups can be any amount. Distributors have no floor at all.
   const isFirstPayment = order.payment.totalPaid === 0;
-  if (isFirstPayment && !wouldCompleteOrder && order.buyerKind !== "salesRepSelf") {
-    const minPercent =
-      order.buyerKind === "distributor"
-        ? await getDistributorFirstPaymentMinPercent(order)
-        : CUSTOMER_FIRST_PAYMENT_MIN_PERCENT;
-    const minPayment = (minPercent / 100) * Number(order.total_amount);
+  if (isFirstPayment && !wouldCompleteOrder && order.buyerKind === "customer") {
+    const minPayment = (CUSTOMER_FIRST_PAYMENT_MIN_PERCENT / 100) * Number(order.total_amount);
     if (Number(amount) < minPayment) {
       throw new ApiError(
         400,
-        `Your first payment on this order must be at least ${minPercent}% of the total (₦${minPayment.toLocaleString()}) unless it completes the order.`
+        `Your first payment on this order must be at least ${CUSTOMER_FIRST_PAYMENT_MIN_PERCENT}% of the total (₦${minPayment.toLocaleString()}) unless it completes the order.`
       );
     }
   }
@@ -602,15 +567,12 @@ async function getOrderById(id, { includeDeleted = false } = {}) {
   const expiry = getExpiryInfo(order.expiry_date);
   const paymentDue = getPaymentDueInfo({ ...order, payment });
 
-  // Surfaced so the frontend's "your first payment must be at least X%"
-  // hint stays accurate under the graduated distributor floor (old
-  // distributor vs new-and-not-yet-graduated) instead of a hardcoded 85%.
-  // Only computed when it'd actually be shown — no payment landed yet.
+  // Surfaced so the frontend's "your first payment must be at least X%" hint
+  // matches the rule above (null means any amount). Only computed when it'd
+  // actually be shown — no payment landed yet.
   let firstPaymentMinPercent = null;
   if (payment.totalPaid === 0) {
-    if (buyerKind === "distributor") {
-      firstPaymentMinPercent = await getDistributorFirstPaymentMinPercent(order);
-    } else if (buyerKind === "customer") {
+    if (buyerKind === "customer") {
       firstPaymentMinPercent = CUSTOMER_FIRST_PAYMENT_MIN_PERCENT;
     } else if (buyerKind === "salesRepSelf" && SALES_REP_INSTALLMENT_EXCEPTIONS[order.customer_id]) {
       firstPaymentMinPercent = SALES_REP_INSTALLMENT_EXCEPTIONS[order.customer_id];
