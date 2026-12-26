@@ -1,6 +1,6 @@
 const db = require("../../config/db");
 const ApiError = require("../../utils/ApiError");
-const { reserveStockFEFO, resolveTierPrice } = require("../products/product.service");
+const { reserveStockFEFO, resolveTierPrice, isApprovedDistributor } = require("../products/product.service");
 const { notify, notifyOrderCreated, notifyDistributorAssigned, notifyOutForDelivery, notifyPaymentSuccess, notifyAdminOrderPlaced, notifyAdminPaymentReceived, notifyPaymentReversed, notifyAdminPaymentReversed, notifyOrderCancelled, notifyOrderEdited, notifyShortfallRecorded } = require("../notifications/notification.service");
 
 function generateOrderNumber() {
@@ -238,6 +238,9 @@ async function buildOrderItemRows(client, buyer, items, { allowUnavailableVarian
     }
   }
 
+  // Distributor prices are only for a distributor who is approved.
+  const getsSteps = buyer.kind === "distributor" && (await isApprovedDistributor(buyer.id, client));
+
   // Pass 2 — price every item against the ORDER-WIDE total pack count
   for (const { item, variant, packSize } of resolvedItems) {
     // Pricing is per PACK. Customers and sales reps always pay the flat
@@ -260,7 +263,7 @@ async function buildOrderItemRows(client, buyer, items, { allowUnavailableVarian
       pricePerPack = 600; // 24 bottles/pack -> N25 a bottle -> N300 for 12
     }
 
-    if (buyer.kind === "distributor") {
+    if (getsSteps) {
       const tiers = await client.query(`SELECT min_qty, price FROM price_tiers WHERE variant_id = $1`, [
         item.variantId,
       ]);
@@ -482,6 +485,14 @@ const SALES_REP_INSTALLMENT_EXCEPTIONS = {
   "fdd72fc6-5185-44ae-a945-9c5087ad7fca": 80,
 };
 
+// 40% for an approved distributor, 60% for everyone else who pays in parts.
+async function firstPaymentFloor(order) {
+  if (order.buyerKind === "distributor" && (await isApprovedDistributor(order.customer_id))) {
+    return DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT;
+  }
+  return CUSTOMER_FIRST_PAYMENT_MIN_PERCENT;
+}
+
 async function validatePaymentAmount(order, amount) {
   if (!(amount > 0)) throw new ApiError(400, "Payment amount must be greater than zero");
   if (order.payment.totalPaid >= Number(order.total_amount)) {
@@ -520,7 +531,7 @@ async function validatePaymentAmount(order, amount) {
   // distributor). Once that's in, later top-ups can be any amount.
   const isFirstPayment = order.payment.totalPaid === 0;
   if (isFirstPayment && !wouldCompleteOrder && order.buyerKind !== "salesRepSelf") {
-    const minPercent = order.buyerKind === "distributor" ? DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT : CUSTOMER_FIRST_PAYMENT_MIN_PERCENT;
+    const minPercent = await firstPaymentFloor(order);
     const minPayment = (minPercent / 100) * Number(order.total_amount);
     if (Number(amount) < minPayment) {
       throw new ApiError(
@@ -601,10 +612,8 @@ async function getOrderById(id, { includeDeleted = false } = {}) {
   // actually be shown — no payment landed yet.
   let firstPaymentMinPercent = null;
   if (payment.totalPaid === 0) {
-    if (buyerKind === "distributor") {
-      firstPaymentMinPercent = DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT;
-    } else if (buyerKind === "customer") {
-      firstPaymentMinPercent = CUSTOMER_FIRST_PAYMENT_MIN_PERCENT;
+    if (buyerKind === "distributor" || buyerKind === "customer") {
+      firstPaymentMinPercent = await firstPaymentFloor({ ...order, buyerKind });
     } else if (buyerKind === "salesRepSelf" && SALES_REP_INSTALLMENT_EXCEPTIONS[order.customer_id]) {
       firstPaymentMinPercent = SALES_REP_INSTALLMENT_EXCEPTIONS[order.customer_id];
     }

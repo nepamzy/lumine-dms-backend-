@@ -308,6 +308,21 @@ async function getVariantsWithTiers(productId) {
   return variants.rows;
 }
 
+async function isApprovedDistributor(userId, client = db) {
+  const result = await client.query(
+    `SELECT 1 FROM distributors d JOIN users u ON u.id = d.user_id
+     WHERE d.user_id = $1 AND d.distributor_type = 'distributor' AND d.approval_status = 'approved' AND u.status = 'active'`,
+    [userId]
+  );
+  return result.rows.length > 0;
+}
+
+async function maySeeDistributorPrices(user) {
+  if (!user) return false;
+  if (user.role === "admin") return true;
+  return user.role === "distributor" && (await isApprovedDistributor(user.id));
+}
+
 async function createVariant(productId, { size, sku, imageUrl, tiers }) {
   if (!size || !tiers || !Array.isArray(tiers) || tiers.length === 0) {
     throw new ApiError(400, "size and at least one price tier are required");
@@ -457,6 +472,8 @@ module.exports = {
   getExpiringBatches,
   reserveStockFEFO,
   getVariantsWithTiers,
+  isApprovedDistributor,
+  maySeeDistributorPrices,
   createVariant,
   setVariantAvailability,
   setPrices,

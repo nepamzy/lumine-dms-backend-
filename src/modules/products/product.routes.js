@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { authenticate, authorize, optionalAuthenticate, authenticateAdminOrCron } = require("../../middleware/auth.middleware");
+const { authenticate, authorize, optionalAuthenticate, authenticateIfSent, authenticateAdminOrCron } = require("../../middleware/auth.middleware");
 const {
   listHandler,
   getOneHandler,
@@ -22,7 +22,7 @@ const {
 router.get("/", optionalAuthenticate, listHandler);
 router.get("/expiring", authenticate, authorize("admin"), expiringHandler);
 router.get("/:id", getOneHandler);
-router.get("/:id/variants", getVariantsHandler);
+router.get("/:id/variants", authenticateIfSent, getVariantsHandler);
 router.post("/:id/variants", authenticate, authorize("admin"), createVariantHandler);
 router.patch("/:id/variants/:variantId", authenticate, authorize("admin"), setVariantAvailabilityHandler);
 router.put("/:id/prices", authenticate, authorize("admin"), setPricesHandler);

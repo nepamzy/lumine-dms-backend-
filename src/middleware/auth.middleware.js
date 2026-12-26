@@ -45,6 +45,14 @@ function optionalAuthenticate(req, res, next) {
   next();
 }
 
+// For public routes that send more to some signed-in people. No token means a
+// visitor; a bad or expired one is refused, so the site signs in again instead
+// of quietly being treated as a visitor.
+function authenticateIfSent(req, res, next) {
+  if (!req.headers.authorization) return next();
+  return authenticate(req, res, next);
+}
+
 // Allows either a logged-in admin OR a matching X-Cron-Secret header — the
 // second path is for an external scheduler (Render Cron Job, cron-job.org,
 // etc.) that can't hold a real admin session. Set CRON_SECRET in the
@@ -55,4 +63,4 @@ function authenticateAdminOrCron(req, res, next) {
   return authenticate(req, res, () => authorize("admin")(req, res, next));
 }
 
-module.exports = { authenticate, authorize, optionalAuthenticate, authenticateAdminOrCron };
+module.exports = { authenticate, authorize, optionalAuthenticate, authenticateIfSent, authenticateAdminOrCron };
