@@ -13,7 +13,7 @@ const PRODUCTION_DELAY_HOURS = 48;
 // First-installment floors — only the FIRST successful payment on an order
 // needs to clear this; once it has, later top-ups can be any amount.
 const CUSTOMER_FIRST_PAYMENT_MIN_PERCENT = 60;
-// Distributors have no first-payment floor: they may start with any amount.
+const DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT = 40;
 // Every buyer type — customer, distributor, or sales rep buying for
 // themselves — must reach 100% paid on every existing order before placing
 // another. Distributors previously got an 85% carve-out here, which is
@@ -487,16 +487,17 @@ async function validatePaymentAmount(order, amount) {
     );
   }
 
-  // Customers and distributors can both pay in installments. Only a customer's
-  // FIRST successful payment on an order has a floor (60%); once that's in,
-  // later top-ups can be any amount. Distributors have no floor at all.
+  // Customers and distributors can both pay in installments, but the FIRST
+  // successful payment on an order has a floor (60% for a customer, 40% for a
+  // distributor). Once that's in, later top-ups can be any amount.
   const isFirstPayment = order.payment.totalPaid === 0;
-  if (isFirstPayment && !wouldCompleteOrder && order.buyerKind === "customer") {
-    const minPayment = (CUSTOMER_FIRST_PAYMENT_MIN_PERCENT / 100) * Number(order.total_amount);
+  if (isFirstPayment && !wouldCompleteOrder && order.buyerKind !== "salesRepSelf") {
+    const minPercent = order.buyerKind === "distributor" ? DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT : CUSTOMER_FIRST_PAYMENT_MIN_PERCENT;
+    const minPayment = (minPercent / 100) * Number(order.total_amount);
     if (Number(amount) < minPayment) {
       throw new ApiError(
         400,
-        `Your first payment on this order must be at least ${CUSTOMER_FIRST_PAYMENT_MIN_PERCENT}% of the total (₦${minPayment.toLocaleString()}) unless it completes the order.`
+        `Your first payment on this order must be at least ${minPercent}% of the total (₦${minPayment.toLocaleString()}) unless it completes the order.`
       );
     }
   }
@@ -568,11 +569,13 @@ async function getOrderById(id, { includeDeleted = false } = {}) {
   const paymentDue = getPaymentDueInfo({ ...order, payment });
 
   // Surfaced so the frontend's "your first payment must be at least X%" hint
-  // matches the rule above (null means any amount). Only computed when it'd
+  // matches the rule above. Only computed when it'd
   // actually be shown — no payment landed yet.
   let firstPaymentMinPercent = null;
   if (payment.totalPaid === 0) {
-    if (buyerKind === "customer") {
+    if (buyerKind === "distributor") {
+      firstPaymentMinPercent = DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT;
+    } else if (buyerKind === "customer") {
       firstPaymentMinPercent = CUSTOMER_FIRST_PAYMENT_MIN_PERCENT;
     } else if (buyerKind === "salesRepSelf" && SALES_REP_INSTALLMENT_EXCEPTIONS[order.customer_id]) {
       firstPaymentMinPercent = SALES_REP_INSTALLMENT_EXCEPTIONS[order.customer_id];
