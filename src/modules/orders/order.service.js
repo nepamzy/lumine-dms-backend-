@@ -14,6 +14,14 @@ const PRODUCTION_DELAY_HOURS = 48;
 // needs to clear this; once it has, later top-ups can be any amount.
 const CUSTOMER_FIRST_PAYMENT_MIN_PERCENT = 60;
 const DISTRIBUTOR_FIRST_PAYMENT_MIN_PERCENT = 40;
+// A sales rep's own order is capped at 5 packs across all products.
+const SALES_REP_MAX_PACKS = 5;
+// One-time larger orders: user id -> the most packs that one order may hold.
+// It is used up by the first order above the normal cap that isn't cancelled.
+// Christiana (Okoli Christiana Uzoamaka): one order of up to 15 packs.
+const SALES_REP_ONE_TIME_MAX_PACKS = {
+  "fdd72fc6-5185-44ae-a945-9c5087ad7fca": 15,
+};
 // Every buyer type — customer, distributor, or sales rep buying for
 // themselves — must reach 100% paid on every existing order before placing
 // another. Distributors previously got an 85% carve-out here, which is
@@ -146,7 +154,25 @@ async function assertCanPlaceOrder(client, buyerId) {
 // then applies to every line, each at its own product/size price within
 // that tier. This needed two passes: first tally every item's own pack
 // count to get the order-wide total, then price everything against it.
-async function buildOrderItemRows(client, buyer, items, { allowUnavailableVariantIds = [] } = {}) {
+// The cap that applies to this sales rep's order. `orderId` is the order being
+// edited, if any, so that editing the one large order doesn't use it up twice.
+async function salesRepMaxPacks(client, userId, orderId = null) {
+  const oneTime = SALES_REP_ONE_TIME_MAX_PACKS[userId];
+  if (!oneTime) return SALES_REP_MAX_PACKS;
+  const used = await client.query(
+    `SELECT o.id FROM orders o
+     JOIN order_items oi ON oi.order_id = o.id
+     JOIN product_variants v ON v.id = oi.variant_id
+     WHERE o.customer_id = $1 AND o.status != 'cancelled' AND o.id IS DISTINCT FROM $2
+     GROUP BY o.id
+     HAVING SUM(oi.quantity::numeric / CASE v.size WHEN '1L' THEN 12 ELSE 24 END) > $3
+     LIMIT 1`,
+    [userId, orderId, SALES_REP_MAX_PACKS]
+  );
+  return used.rows.length ? SALES_REP_MAX_PACKS : oneTime;
+}
+
+async function buildOrderItemRows(client, buyer, items, { allowUnavailableVariantIds = [], orderId = null } = {}) {
   let totalAmount = 0;
   let totalPacks = 0;
   const orderItemRows = []; // { productId, variantId, batchId, quantity, unitPrice }
@@ -202,12 +228,14 @@ async function buildOrderItemRows(client, buyer, items, { allowUnavailableVarian
     resolvedItems.push({ item, variant, packSize, packs });
   }
 
-  const SALES_REP_MAX_PACKS = 5;
   if (buyer.kind === "salesRepSelf" && totalPacks > SALES_REP_MAX_PACKS) {
-    throw new ApiError(
-      400,
-      `Sales rep orders are capped at ${SALES_REP_MAX_PACKS} packs total across all products (this order is ${totalPacks} packs).`
-    );
+    const maxPacks = await salesRepMaxPacks(client, buyer.id, orderId);
+    if (totalPacks > maxPacks) {
+      throw new ApiError(
+        400,
+        `Sales rep orders are capped at ${maxPacks} packs total across all products (this order is ${totalPacks} packs).`
+      );
+    }
   }
 
   // Pass 2 — price every item against the ORDER-WIDE total pack count
@@ -843,7 +871,7 @@ async function editOrderItems(orderId, items, actingUser) {
       client,
       { id: order.customer_id, kind: buyerKind },
       items,
-      { allowUnavailableVariantIds: previousVariantIds }
+      { allowUnavailableVariantIds: previousVariantIds, orderId }
     );
 
     for (const row of orderItemRows) {
@@ -1433,6 +1461,7 @@ module.exports = {
   confirmReceived,
   listExpiringOrders,
   validatePaymentAmount,
+  salesRepMaxPacks,
   bottlesInNaira,
   VALID_TRANSITIONS,
 };
